@@ -49,6 +49,30 @@ env:
   secret: [DATABASE_URL]
 ```
 
+### Templates
+
+Use Jinja directly in `config/deploy.yml` and destination overrides. For example, prefer a private local cache when it exists, otherwise use the standard `.kamal/secrets` file.
+
+```yaml
+{% if private_secrets(".data/production.env") %}
+secrets_path: .data/production.env
+{% endif %}
+
+proxy:
+  host: "{{ env.get('APP_DOMAIN', 'app.example.com') }}"
+  app_port: {{ env.get("PORT", "3000") | int }}
+```
+
+`private_secrets` checks the file for the selected destination. With `-d qa`, the example checks `.data/production.env.qa`. If that file is missing, the example falls back to `.kamal/secrets.qa`. Leave the destination suffix off `secrets_path`.
+
+The selected cache and any matching `-common` file must be regular files owned by you, with no group or public access. Use `chmod 600 .data/production.env`. Paths are relative to the working directory.
+
+Templates receive `env` (including local `.env` defaults), `destination` (the `-d` value or an empty string) and `project_root` (the working directory). Both files render before merging.
+
+Use `{% if %}` for sections and `{{ ... }}` for individual values. A missing variable fails unless you supply a default. Use `{% set name = expression %}` to reuse values. Macros and block captures are unsupported. Wrap literal Docker templates in `{% raw %}...{% endraw %}`.
+
+Only run trusted deployment files. Use templates for nonsecret settings. Keep credentials in the secrets file so they stay out of rendered config and command output.
+
 ### Secrets and destinations
 
 Set secret values in the environment or `.kamal/secrets`. Keep secret files out of Git and the Docker build context.
@@ -100,7 +124,7 @@ Use the same `config/deploy.yml` created by `kamal-py init`. Set `dry=False` onl
 
 The nine command groups are `app`, `accessory`, `build`, `proxy`, `registry`, `server`, `prune`, `lock` and `secrets`. Use `--help` on each. Use `--` before arguments belonging to the executed program.
 
-* The YAML reader supports anchors, tagged hosts, destination overrides and simple `<%= ENV["KEY"] %>` lookups. Render arbitrary ERB and dynamic accessory files before use. Dotenv shell substitutions are rejected.
+* The YAML reader supports anchors, tagged hosts, destination overrides and simple `<%= ENV["KEY"] %>` lookups. Use Jinja for conditional logic and render dynamic accessory files before use. Dotenv shell substitutions are rejected.
 * Vault helpers use already authenticated vendor CLIs for named lookups. They do not perform interactive sign-in. Use `--adapter env` for local variables.
 * OpenSSH handles authentication. Ruby-specific SSHKit pooling, inline private key data, Bundler setup, Ruby output plugins and OpenTelemetry export are outside this port. Unsupported config keys fail validation.
 * Log filters use Python regular expressions. CLI output and some options differ from Thor. Boot batches respect limits and wait intervals. Roles run sequentially unless `boot.parallel_roles` is enabled.
