@@ -94,6 +94,8 @@ async def run_args(
                 + (f":{path.options}" if path.options else "")
             )
     env_path = f".kamal/apps/{s.service}/env/{directory}/{key}.env"
+    if env.secret:
+        await s.prepare_secrets()
     await node.upload(env_path, s.env_file(env))
     args = ["--network", net, "--detach" if detach else "--rm"]
     if interactive:

@@ -19,7 +19,7 @@ from typing import Literal, TypedDict, Unpack
 from pydantic import ConfigDict
 from pydantic.dataclasses import dataclass
 
-from kamal_py.config import SSH, Accessory, Config, Env, Name, Role, read_secrets, scalar
+from kamal_py.config import SSH, Accessory, Config, Env, Name, Role, SecretFile, scalar
 
 
 class Failure(RuntimeError):
@@ -331,8 +331,18 @@ class Session:
         return self.version
 
     @cached_property
+    def _secrets(self) -> SecretFile:
+        return SecretFile(self.config.secrets_path, self.destination)
+
+    async def prepare_secrets(self) -> None:
+        """Resolve external references before using synchronous secret accessors."""
+        if not self.dry:
+            await self._secrets.resolve()
+
+    @property
     def values(self) -> dict[str, str]:
-        return {} if self.dry else read_secrets(self.config.secrets_path, self.destination)
+        """Return the session's file values, or an empty mapping in previews."""
+        return {} if self.dry else self._secrets.values
 
     def secret(self, key: str) -> str:
         """Resolve a required secret without exposing its value in dry runs."""
@@ -368,7 +378,10 @@ class Session:
                 "KAMAL_HOSTS": hosts or ",".join(n.name for n in self.nodes),
                 **extra,
             }
-            values = self.values if name in ("pre-deploy", "post-deploy") else {}
+            values: dict[str, str] = {}
+            if name in ("pre-deploy", "post-deploy"):
+                await self.prepare_secrets()
+                values = self.values
             await self.node().run(str(path.resolve()), env=values | env, stream=True)
 
     async def connect(self) -> None:

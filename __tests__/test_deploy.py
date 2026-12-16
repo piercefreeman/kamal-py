@@ -125,6 +125,28 @@ def test_rollout(host: Path) -> None:
     assert not (host / ".kamal/lock-demo").exists()
 
 
+def test_deploy_with_1password(host: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("REGISTRY_PASSWORD")
+    monkeypatch.delenv("DB_PASSWORD")
+    Path(".kamal").mkdir()
+    Path(".kamal/secrets").write_text(
+        'REGISTRY_PASSWORD=$(op read "op://vault/registry/password")\n'
+        "DB_PASSWORD=op://vault/db/password\n"
+    )
+    Path("op").write_text("""#!/bin/sh
+case "$2" in
+    op://vault/registry/password) printf 'test-password' ;;
+    op://vault/db/password) printf 'private-db' ;;
+    *) exit 1 ;;
+esac
+""")
+    Path("op").chmod(0o700)
+    output = invoke("--verbose", "deploy", "-P") + (host / "commands").read_text()
+    assert "--password-stdin" in output
+    assert all(secret not in output for secret in ("op://", "private-db", "test-password"))
+    assert (host / ".kamal/apps/demo/env/roles/web.env").read_text() == "DB=private-db\n"
+
+
 @pytest.mark.parametrize("failure,role", [("proxy", "web"), ("jobs", "jobs")])
 def test_failed_rollout_preserves_previous_version(
     host: Path, monkeypatch: pytest.MonkeyPatch, failure: str, role: str

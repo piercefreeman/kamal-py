@@ -203,6 +203,7 @@ async def deploy_route(
     if proxy.ssl:
         opts["tls"] = True
         if isinstance(proxy.ssl, Certificate):
+            await s.prepare_secrets()
             for key, filename, secret in [
                 ("certificate", "cert.pem", proxy.ssl.certificate_pem),
                 ("private-key", "key.pem", proxy.ssl.private_key_pem),

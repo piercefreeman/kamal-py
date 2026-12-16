@@ -73,6 +73,23 @@ Use `{% if %}` for sections and `{{ ... }}` for individual values. A missing var
 
 Only run trusted deployment files. Use templates for nonsecret settings. Keep credentials in the secrets file so they stay out of rendered config and command output.
 
+### 1Password
+
+Sign in to the [1Password CLI](https://developer.1password.com/docs/cli/) or configure its service account environment. Put references in `.kamal/secrets` and list the variable names under `env.secret` or the appropriate registry or build setting.
+
+```dotenv
+KAMAL_REGISTRY_PASSWORD=op://Deploy/Registry/password
+DB_USER=op://Deploy/Production DB/username
+DB_PASSWORD=op://Deploy/Production DB/password
+DATABASE_URL="postgresql://${DB_USER}:${DB_PASSWORD}@db:5432/app"
+```
+
+References resolve locally through `op read`. The example assumes URL-safe credentials. For other credentials, store the complete URL as one field.
+
+Values returned by 1Password are used literally. Repeated references are cached during a session. `config` and `--dry-run` never contact 1Password.
+
+Existing whole-value `KEY=$(op read "op://Deploy/Item/field")` entries also work. The legacy `2>/dev/null || echo ""` suffix makes a failed read return an empty string. Use it only for optional fields. Other shell substitutions and shell scripts are rejected. Move file selection into `deploy.yml` as shown above.
+
 ### Secrets and destinations
 
 Set secret values in the environment or `.kamal/secrets`. Keep secret files out of Git and the Docker build context.
@@ -118,13 +135,13 @@ session = Session(config, version="demo", dry=True, roles="web")
 asyncio.run(deploy(session, "deploy", skip_push=True))
 ```
 
-Use the same `config/deploy.yml` created by `kamal-py init`. Set `dry=False` only when you are ready to deploy.
+Use the same `config/deploy.yml` created by `kamal-py init`. Set `dry=False` only when you are ready to deploy. Inside an async function, call `await session.prepare_secrets()` before accessing `session.secret(...)` directly. Deployment commands handle this automatically.
 
 ## Compatibility
 
 The nine command groups are `app`, `accessory`, `build`, `proxy`, `registry`, `server`, `prune`, `lock` and `secrets`. Use `--help` on each. Use `--` before arguments belonging to the executed program.
 
-* The YAML reader supports anchors, tagged hosts, destination overrides and simple `<%= ENV["KEY"] %>` lookups. Use Jinja for conditional logic and render dynamic accessory files before use. Dotenv shell substitutions are rejected.
+* YAML anchors, tagged hosts, destination overrides and simple `<%= ENV["KEY"] %>` lookups still work. Convert Ruby logic to Jinja and render dynamic accessory files before use.
 * Vault helpers use already authenticated vendor CLIs for named lookups. They do not perform interactive sign-in. Use `--adapter env` for local variables.
 * OpenSSH handles authentication. Ruby-specific SSHKit pooling, inline private key data, Bundler setup, Ruby output plugins and OpenTelemetry export are outside this port. Unsupported config keys fail validation.
 * Log filters use Python regular expressions. CLI output and some options differ from Thor. Boot batches respect limits and wait intervals. Roles run sequentially unless `boot.parallel_roles` is enabled.
