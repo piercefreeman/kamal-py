@@ -2,6 +2,7 @@ import asyncio
 import sys
 from contextlib import redirect_stderr
 from io import StringIO
+from pathlib import Path
 from time import sleep
 
 import pytest
@@ -93,3 +94,70 @@ sys.exit(int(sys.argv[1]))
         assert "building layer\nfinal diagnostic" in log and "✗" in log
     else:
         assert "✓" in log and "building layer" not in log.rsplit("\x1b[?25h", 1)[1]
+
+
+def test_paused_docker_output_streams_directly(
+    terminal: StringIO, capfd: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    ready = tmp_path / "ready"
+    script = """
+import pathlib, sys, time
+print('docker layer', flush=True)
+pathlib.Path(sys.argv[1]).touch()
+time.sleep(10)
+"""
+
+    async def run() -> None:
+        reporter = Reporter(enabled=True, dry=False, verbose=False)
+        with reporter.step("Outer", stream=True), reporter.step("Pull"):
+            task = asyncio.create_task(
+                Node("", SSH(), False).run(
+                    sys.executable, "-c", script, str(ready), stream=reporter
+                )
+            )
+            try:
+                async with asyncio.timeout(3):
+                    while not ready.exists():
+                        await asyncio.sleep(0.01)
+                assert not task.done()
+                assert "docker layer" in capfd.readouterr().out
+            finally:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+
+    with redirect_stderr(terminal):
+        asyncio.run(run())
+
+
+def test_cancel_drains_shutdown_diagnostics(terminal: StringIO, tmp_path: Path) -> None:
+    ready = tmp_path / "ready"
+    script = """
+import pathlib, signal, sys, time
+def stop(*_):
+    print("shutdown output" * 50000)
+    print("shutdown complete", flush=True)
+    sys.exit(1)
+signal.signal(signal.SIGTERM, stop)
+pathlib.Path(sys.argv[1]).touch()
+time.sleep(10)
+"""
+
+    async def run() -> None:
+        reporter = Reporter(enabled=True, dry=False, verbose=False)
+        with reporter.step("Pull"):
+            task = asyncio.create_task(
+                Node("", SSH(), False).run(
+                    sys.executable, "-c", script, str(ready), stream=reporter
+                )
+            )
+            async with asyncio.timeout(4):
+                while not ready.exists():
+                    await asyncio.sleep(0.01)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+
+    with redirect_stderr(terminal):
+        asyncio.run(run())
+    assert "shutdown complete" in terminal.getvalue()

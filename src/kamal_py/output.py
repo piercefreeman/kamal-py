@@ -77,7 +77,18 @@ class Reporter:
     @property
     def collapse(self) -> bool:
         """Only replace Docker output when the terminal supports live rendering."""
-        return self.enabled and self.console.is_interactive and not self.verbose and not self.dry
+        return (
+            self.enabled
+            and self.console.is_interactive
+            and not self.verbose
+            and not self.dry
+            and not self._streams
+        )
+
+    @property
+    def capturing(self) -> bool:
+        """Leave output on its original streams if the display is absent or suspended."""
+        return self.collapse and self._live.live.is_started
 
     async def docker_output(self, process: asyncio.subprocess.Process) -> None:
         """Stream a bounded tail and keep diagnostics on screen if Docker fails."""

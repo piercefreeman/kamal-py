@@ -9,7 +9,7 @@ import sys
 import time
 from asyncio.subprocess import DEVNULL, PIPE, STDOUT
 from collections.abc import AsyncGenerator, Mapping
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, nullcontext, suppress
 from datetime import UTC, datetime
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -82,6 +82,23 @@ def matches(value: str, pattern: str) -> bool:
     return not pattern or any(fnmatchcase(value, p.strip()) for p in pattern.split(","))
 
 
+async def _terminate(
+    process: asyncio.subprocess.Process, reader: asyncio.Task[None] | None
+) -> None:
+    # A terminating child can still fill a pipe. Keep consuming its final diagnostics.
+    if process.returncode is None:
+        with suppress(ProcessLookupError):
+            process.terminate()
+    drain = reader if reader and not reader.done() else asyncio.create_task(process.communicate())
+    try:
+        await asyncio.wait_for(asyncio.shield(drain), timeout=2)
+    except TimeoutError:
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
+        await asyncio.wait_for(drain, timeout=2)
+
+
 @dataclass(frozen=True)
 class Node:
     name: str
@@ -144,7 +161,7 @@ class Node:
             return ""
         cmd = [*self.ssh_args(interactive, forward), shlex.join(argv)] if self.name else list(argv)
         pattern = re.compile(grep) if grep is not None else None
-        live = stream if isinstance(stream, Reporter) and stream.collapse else None
+        live = stream if isinstance(stream, Reporter) and stream.capturing else None
         capture = None if stream or interactive else PIPE
         process = await asyncio.create_subprocess_exec(
             *cmd,
@@ -154,6 +171,7 @@ class Node:
             stdout=PIPE if pattern or live else capture,
             stderr=STDOUT if pattern or live else capture,
         )
+        reader = None
         try:
             if live:
                 # The Buildx worker reads its private request on stdin. Queue the
@@ -161,17 +179,19 @@ class Node:
                 if process.stdin is not None:
                     process.stdin.write(stdin or b"")
                     process.stdin.close()
-                await live.docker_output(process)
+                reader = asyncio.create_task(live.docker_output(process))
+                await asyncio.shield(reader)
             if pattern:
                 assert process.stdout
                 async for line in process.stdout:
                     if pattern.search(text := line.decode(errors="replace")):
                         print(text, end="", flush=True)
             stdout, stderr = (None, None) if live else await process.communicate(stdin)
-        except BaseException:
-            if process.returncode is None:
-                process.terminate()
-                await process.wait()
+        except BaseException as exc:
+            try:
+                await _terminate(process, reader)
+            except Exception as cleanup:
+                exc.add_note(f"Failed to clean up subprocess on {label}: {type(cleanup).__name__}")
             raise
         if process.returncode and not check:
             return ""
