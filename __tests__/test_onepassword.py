@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from kamal_py import onepassword
+from kamal_py.adapters import onepassword
 from kamal_py.cli import cli
 from kamal_py.config import load, read_secrets
 from kamal_py.runtime import Session

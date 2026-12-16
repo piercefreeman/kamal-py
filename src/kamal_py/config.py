@@ -17,7 +17,7 @@ from jinja2.sandbox import ImmutableSandboxedEnvironment
 from pydantic import ConfigDict, Field, NonNegativeInt, PositiveInt, SecretStr, TypeAdapter
 from pydantic.dataclasses import dataclass
 
-from kamal_py import onepassword
+from kamal_py.adapters import onepassword
 
 STRICT = ConfigDict(extra="forbid", hide_input_in_errors=True)
 type Name = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$")]
