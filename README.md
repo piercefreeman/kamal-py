@@ -154,8 +154,6 @@ Keep your existing `config/deploy.yml`, including the service name, image, roles
 
 The Python port adds a [typed API](#python-api), a command preview with `--dry-run`, and access to the key exchanges supported by your system OpenSSH client.
 
-**Version note.** The Jinja and 1Password examples require [commit ba53f58](https://github.com/piercefreeman/kamal-py/commit/ba53f58fe290d261bb3f2c9612e9e9638d110e30) or later. If you have the PyPI `0.1.0` release, run `uv tool install .` from a current checkout of `kamal-py` before trying those examples.
-
 ### Update scripts and aliases
 
 Move global flags such as `-d`, `-r`, `-c` and `--version` before the command. Use `--` to separate a program's flags from Kamal's. For shell expansion, use `-- sh -c '...'`.
@@ -254,6 +252,6 @@ See the [Docker command map and reference test setup](https://github.com/piercef
 
 ## Releases
 
-Push a version tag such as `v0.1.1` on the commit to release. [GitHub Actions](https://github.com/piercefreeman/kamal-py/actions/workflows/test.yml) tests the commit, sets the package version from the tag in CI, builds a universal wheel and source archive, and checks the installed CLI. Only the release job can publish to [PyPI](https://pypi.org/project/kamal-py/) through the `pypi` environment using Trusted Publishing.
+Push a `vMAJOR.MINOR.PATCH` tag on the commit to release. [GitHub Actions](https://github.com/piercefreeman/kamal-py/actions/workflows/test.yml) tests the commit, sets the package version from the tag in CI, builds a universal wheel and source archive, and checks the installed CLI. Only the release job can publish to [PyPI](https://pypi.org/project/kamal-py/) through the `pypi` environment using Trusted Publishing.
 
 The [MIT license](https://github.com/piercefreeman/kamal-py/blob/main/LICENSE) includes the upstream copyright notice.
