@@ -1,14 +1,17 @@
 """Terminal feedback for the CLI. Command results and child processes own stdout."""
 
+import asyncio
+import codecs
 import os
 import re
 import sys
-from collections.abc import Generator
+from collections import deque
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager, nullcontext
 from functools import cached_property
 from time import monotonic
 
-from rich.console import Console
+from rich.console import Console, RenderableType
 from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.text import Text
 
@@ -51,6 +54,16 @@ def warning(message: str) -> None:
     _console().print(Text.assemble(("Warning: ", "bold yellow"), _literal(message)), soft_wrap=True)
 
 
+class _Progress(Progress):
+    tail: Text | None = None
+
+    def get_renderables(self) -> Iterable[RenderableType]:
+        """Place Docker's rolling output immediately below the running step."""
+        yield from super().get_renderables()
+        if self.tail is not None:
+            yield self.tail
+
+
 class Reporter:
     """Render one session's concurrent steps on stderr, with a line-oriented fallback."""
 
@@ -60,6 +73,51 @@ class Reporter:
         self.verbose = verbose
         self.console = _console()
         self._streams = 0
+
+    @property
+    def collapse(self) -> bool:
+        """Only replace Docker output when the terminal supports live rendering."""
+        return self.enabled and self.console.is_interactive and not self.verbose and not self.dry
+
+    async def docker_output(self, process: asyncio.subprocess.Process) -> None:
+        """Stream a bounded tail and keep diagnostics on screen if Docker fails."""
+        assert process.stdout is not None
+        history: deque[str] = deque(maxlen=100)
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        partial = ""
+        try:
+            while True:
+                chunk = await process.stdout.read(8192)
+                lines = (
+                    (partial + decoder.decode(chunk, final=not chunk))
+                    .replace("\r\n", "\n")
+                    .replace("\r", "\n")
+                    .split("\n")
+                )
+                partial = lines.pop()[-8192:]
+                history.extend(_literal(line) for line in lines if line)
+                recent = list(history)[-6:]
+                if partial:
+                    recent = [*recent[-5:], _literal(partial)]
+                first = self._live.tail is None
+                self._live.tail = Text(
+                    "\n".join(f"    │ {line}" for line in recent),
+                    style="dim",
+                    overflow="ellipsis",
+                    no_wrap=True,
+                )
+                if not chunk:
+                    break
+                if first:
+                    self._live.refresh()
+            await process.wait()
+        finally:
+            self._live.tail = None
+            if process.returncode != 0:
+                if partial:
+                    history.append(_literal(partial))
+                if history:
+                    self.console.print(Text("\n".join(history)), soft_wrap=True)
 
     @contextmanager
     def deployment(
@@ -155,8 +213,8 @@ class Reporter:
                 self._live.start()
 
     @cached_property
-    def _live(self) -> Progress:
-        return Progress(
+    def _live(self) -> _Progress:
+        return _Progress(
             SpinnerColumn(style="cyan"),
             TextColumn("{task.description}", markup=False),
             TimeElapsedColumn(),

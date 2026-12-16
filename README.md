@@ -145,9 +145,11 @@ The CLI shows the service, destination, revision and host count, then times each
 >       ✓ Boot jobs                  app.example.com         2.1s
 >     ✓ Rollback shop complete in 3.8s
 
-Progress goes to stderr. CI, redirected stderr and `NO_COLOR=1` get plain lines without animation. With `CI` set, each step logs when it starts and finishes. Command results such as `config` stay on stdout.
+During a build, push or pull, the terminal shows the latest six lines from Docker. A successful command collapses to its timing. On failure, the last 100 lines stay visible for troubleshooting.
 
-* `-v` or `--verbose` shows redacted commands and Docker pull output.
+Progress goes to stderr. CI, redirected stderr and `NO_COLOR=1` keep the Docker stream without animation. With `CI` set, each step logs when it starts and finishes. Command results such as `config` stay on stdout.
+
+* `-v` or `--verbose` shows redacted commands and keeps the full Docker stream.
 * `-q` or `--quiet` hides progress. Errors, warnings and output from builds, hooks and programs still appear.
 * `--dry-run` shows planned commands, even with `-q`. It never reports a completed deployment.
 

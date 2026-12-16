@@ -12,7 +12,6 @@ from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from fnmatch import fnmatchcase
-from functools import cached_property
 from pathlib import Path
 from typing import Literal, TypedDict, Unpack
 
@@ -58,7 +57,7 @@ type DockerCommand = Literal[
 class RunOptions(TypedDict, total=False):
     stdin: bytes
     check: bool
-    stream: bool
+    stream: bool | Reporter
     interactive: bool
     env: dict[str, str]
     forward: int | None
@@ -129,7 +128,7 @@ class Node:
         *argv: str,
         stdin: bytes | None = None,
         check: bool = True,
-        stream: bool = False,
+        stream: bool | Reporter = False,
         interactive: bool = False,
         env: dict[str, str] | None = None,
         forward: int | None = None,
@@ -145,22 +144,30 @@ class Node:
             return ""
         cmd = [*self.ssh_args(interactive, forward), shlex.join(argv)] if self.name else list(argv)
         pattern = re.compile(grep) if grep is not None else None
+        live = stream if isinstance(stream, Reporter) and stream.collapse else None
         capture = None if stream or interactive else PIPE
         process = await asyncio.create_subprocess_exec(
             *cmd,
             cwd=cwd,
             env=os.environ | env if env else None,
             stdin=PIPE if stdin is not None else None if interactive else DEVNULL,
-            stdout=PIPE if pattern else capture,
-            stderr=STDOUT if pattern else capture,
+            stdout=PIPE if pattern or live else capture,
+            stderr=STDOUT if pattern or live else capture,
         )
         try:
+            if live:
+                # The Buildx worker reads its private request on stdin. Queue the
+                # write before draining logs so full pipes cannot block each other.
+                if process.stdin is not None:
+                    process.stdin.write(stdin or b"")
+                    process.stdin.close()
+                await live.docker_output(process)
             if pattern:
                 assert process.stdout
                 async for line in process.stdout:
                     if pattern.search(text := line.decode(errors="replace")):
                         print(text, end="", flush=True)
-            stdout, stderr = await process.communicate(stdin)
+            stdout, stderr = (None, None) if live else await process.communicate(stdin)
         except BaseException:
             if process.returncode is None:
                 process.terminate()
@@ -254,6 +261,9 @@ class Session:
     _secret_file: InstanceOf[SecretFile] | None = Field(
         default=None, init=False, exclude=True, repr=False
     )
+    _reporter: InstanceOf[Reporter] | None = Field(
+        default=None, init=False, exclude=True, repr=False
+    )
 
     def __post_init__(self) -> None:
         if self.roles and not any(matches(r, self.roles) for r in self.config.servers):
@@ -265,10 +275,18 @@ class Session:
         """Return a remote executor or the local client for an empty host."""
         return Node(name, self.config.ssh, self.dry, self.verbose)
 
-    @cached_property
+    @property
     def output(self) -> Reporter:
         """Share a single progress display across concurrent roles."""
-        return Reporter(enabled=bool(self.show_progress), dry=self.dry, verbose=self.verbose)
+        current = self._reporter
+        if current is None or (current.enabled, current.dry, current.verbose) != (
+            bool(self.show_progress),
+            self.dry,
+            self.verbose,
+        ):
+            current = Reporter(enabled=bool(self.show_progress), dry=self.dry, verbose=self.verbose)
+            self._reporter = current
+        return current
 
     def selected(self, host: str) -> bool:
         """Apply host globs and the primary-only selector together."""

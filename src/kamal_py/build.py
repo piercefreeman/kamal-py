@@ -104,10 +104,9 @@ async def pull(s: Session) -> None:
                 )
                 if mirror:
                     seeds.setdefault(mirror, node)
-    # Keep the existing Python API stream, and show Docker's layer output in verbose CLI mode.
-    stream = s.verbose or s.show_progress is None
+    stream = s.output if s.show_progress is not False else False
     for node in [*seeds.values(), *(n for n in nodes if n not in seeds.values())]:
-        with s.output.step("Pull and verify image", node.name, stream=stream):
+        with s.output.step("Pull and verify image", node.name, stream=not s.output.collapse):
             await node.docker("image", "rm", "--force", s.image, check=False)
             await node.docker("pull", s.image, forward=reg.local_port, stream=stream)
             label = await node.docker("inspect", "-f", "{{ .Config.Labels.service }}", s.image)
@@ -213,7 +212,9 @@ class Build:
         """Build version and latest tags and export to the requested destination."""
         await self.s.revision()
         with self.s.output.step(
-            "Build image", self.s.image + ("-dirty" if dev else ""), stream=True
+            "Build image",
+            self.s.image + ("-dirty" if dev else ""),
+            stream=not self.s.output.collapse,
         ):
             await self._build(output, dev, no_cache)
 
@@ -258,13 +259,13 @@ class Build:
                     *(v for key in env for v in ("--env", key)),
                     "--path",
                     b.context or ".",
-                    stream=True,
+                    stream=s.output,
                     env=env,
                     cwd=cwd,
                 )
                 if output == "registry":
                     for tag in tags:
-                        await self.node.docker("push", tag, stream=True)
+                        await self.node.docker("push", tag, stream=s.output)
                 return
             if not s.dry and not (cwd / b.dockerfile).is_file():
                 raise ValueError(f"Missing {b.dockerfile}")
@@ -292,7 +293,7 @@ class Build:
                     stdin=TypeAdapter(BuildRequest).dump_json(request),
                     cwd=cwd,
                     env=env,
-                    stream=True,
+                    stream=s.output,
                 )
 
     async def _ensure(self) -> None:
