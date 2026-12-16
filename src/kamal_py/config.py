@@ -1,18 +1,23 @@
+import asyncio
 import os
 import re
 import secrets
 import stat
 from dataclasses import field
+from functools import cached_property
 from ipaddress import ip_address
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import yaml
-from dotenv import dotenv_values, load_dotenv
+from dotenv import load_dotenv
+from dotenv.parser import parse_stream
 from jinja2 import StrictUndefined, TemplateError, Undefined, nodes
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 from pydantic import ConfigDict, Field, NonNegativeInt, PositiveInt, SecretStr, TypeAdapter
 from pydantic.dataclasses import dataclass
+
+from kamal_py import onepassword
 
 STRICT = ConfigDict(extra="forbid", hide_input_in_errors=True)
 type Name = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$")]
@@ -541,19 +546,61 @@ def load(path: Path = Path("config/deploy.yml"), destination: str = "") -> Confi
     return config
 
 
-def read_secrets(path: Path, destination: str) -> dict[str, str]:
-    """Read shared and destination-specific secrets without running shell commands."""
-    values: dict[str, str] = {}
-    for file in _secret_paths(path, destination):
-        if file.is_file():
-            for key, val in dotenv_values(file, interpolate=False).items():
-                if val is None:
-                    continue
-                if "$(" in val or "`" in val:
-                    raise ValueError(
-                        f"Shell substitution for {key} is unsupported. Export it instead."
-                    )
+def _secret_entries(path: Path) -> dict[str, str]:
+    entries: dict[str, str] = {}
+    with path.open(encoding="utf-8") as stream:
+        for entry in parse_stream(stream):
+            if entry.error or (entry.key is not None and entry.value is None):
+                raise ValueError(f"Expected KEY=value in {path} at line {entry.original.line}")
+            if entry.key is not None and entry.value is not None:
+                entries[entry.key] = entry.value
+    return entries
+
+
+class SecretFile:
+    """Parse both dotenv layers once and share vault lookups across deployment tasks."""
+
+    def __init__(self, path: Path, destination: str) -> None:
+        self.entries: list[tuple[str, str | onepassword.Reference]] = []
+        self.pending: dict[onepassword.Reference, str] = {}
+        self.resolved: dict[onepassword.Reference, str] = {}
+        self.lock = asyncio.Lock()
+        for file in _secret_paths(path, destination):
+            if file.is_file():
+                for key, value in _secret_entries(file).items():
+                    ref = onepassword.reference(value, key)
+                    if ref:
+                        self.pending.setdefault(ref, key)
+                    self.entries.append((key, ref or value))
+
+    async def resolve(self) -> None:
+        """Read the vault once, even if multiple roles boot concurrently."""
+        async with self.lock:
+            if self.pending:
+                self.resolved = await onepassword.read_many(self.pending)
+                self.pending.clear()
+
+    @cached_property
+    def values(self) -> dict[str, str]:
+        """Interpolate earlier keys in file order, leaving vault responses literal."""
+        if self.pending:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                asyncio.run(self.resolve())
+            else:
+                raise ValueError("Call await session.prepare_secrets() before reading vault values")
+        values: dict[str, str] = {}
+        for key, value in self.entries:
+            if isinstance(value, tuple):
+                values[key] = self.resolved[value]
+            else:
                 values[key] = re.sub(
-                    r"\$(?:\{(\w+)\}|(\w+))", lambda m: (os.environ | values)[m[1] or m[2]], val
+                    r"\$(?:\{(\w+)\}|(\w+))", lambda m: (os.environ | values)[m[1] or m[2]], value
                 )
-    return values
+        return values
+
+
+def read_secrets(path: Path, destination: str) -> dict[str, str]:
+    """Read shared and destination-specific secrets without invoking a shell."""
+    return SecretFile(path, destination).values

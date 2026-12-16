@@ -7,6 +7,7 @@ from typing import Literal, NotRequired, TypedDict
 
 from pydantic import TypeAdapter
 
+from kamal_py import onepassword
 from kamal_py.runtime import Failure
 
 VaultAdapter = Literal[
@@ -85,6 +86,7 @@ async def fetch_values(
 ) -> dict[str, str]:
     """Fetch named secrets using authenticated local vault CLIs."""
     result: dict[str, str] = {}
+    fields: dict[str, onepassword.Reference] = {}
     for key in keys:
         path = source.rstrip("/") + "/" + key if source else key
         if path.startswith("-") or key.startswith("-"):
@@ -95,9 +97,7 @@ async def fetch_values(
             case "1password":
                 ref = path.removeprefix("op://")
                 address = ref + "/password" if ref.count("/") == 1 else ref
-                result[ref] = await _read(
-                    "op", "read", "op://" + address, *(["--account", account] if account else [])
-                )
+                fields[ref] = ("op://" + address, False)
             case "aws_secrets_manager":
                 value = await _read(
                     "aws",
@@ -199,4 +199,7 @@ async def fetch_values(
                 result[name] = rows[0]["password"]
             case _:
                 raise ValueError("Unknown vault adapter")
+    if fields:
+        resolved = await onepassword.read_many(dict.fromkeys(fields.values(), "op"), account)
+        return {key: resolved[field] for key, field in fields.items()}
     return result

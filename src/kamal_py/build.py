@@ -31,6 +31,8 @@ async def login(s: Session, node: Node, reg: Registry) -> None:
         return
     if not reg.username or not reg.password:
         raise ValueError("Registry authentication requires both username and password")
+    if isinstance(reg.username, list) or isinstance(reg.password, list):
+        await s.prepare_secrets()
     password = (
         reg.password.get_secret_value()
         if isinstance(reg.password, SecretStr)
@@ -117,7 +119,9 @@ class Build:
 
         self.local_arches = self.b.arches if self.b.local else []
 
-    async def _select_arches(self) -> None:
+    async def _prepare_builder(self) -> None:
+        if isinstance(self.reg.username, list):
+            await self.s.prepare_secrets()
         if self.b.remote and self.b.local:
             arch = (
                 await self.node.docker("info", "--format", "{{.Architecture}}")
@@ -161,7 +165,7 @@ class Build:
 
     async def create(self) -> None:
         """Create the configured local, remote, hybrid or cloud builder."""
-        await self._select_arches()
+        await self._prepare_builder()
         if self.b.pack or not self.name:
             return
         if self.b.driver.startswith("cloud "):
@@ -191,7 +195,7 @@ class Build:
 
     async def remove(self) -> None:
         """Remove the selected builder and its remote context if present."""
-        await self._select_arches()
+        await self._prepare_builder()
         if self.name and not self.b.pack:
             await self.node.docker("buildx", "rm", self.name)
             if self.remote_arches:
@@ -211,9 +215,11 @@ class Build:
         else:
             await registry(s, remote=False)
             await s.hook("pre-build")
-        await self._select_arches()
+        await self._prepare_builder()
         await self._ensure()
         tags = [tag + ("-dirty" if dev else "") for tag in (s.image, s.latest)]
+        if b.secrets:
+            await s.prepare_secrets()
         env = {key: s.secret(key) for key in b.secrets}
         async with self._tree(dev) as cwd, self._forwarding():
             if b.pack:
