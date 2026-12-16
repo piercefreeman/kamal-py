@@ -221,3 +221,94 @@ def test_dotenv_before_alias_lookup(project: Path, monkeypatch: pytest.MonkeyPat
     Path(".env").write_text("KAMAL_PY_TEST_HOST=alias.test\n")
     project.write_text(SAMPLE.replace("api.test", """<%= ENV["KAMAL_PY_TEST_HOST"] %>"""))
     assert "alias.test" in run(project, "--dry-run", "console")
+
+
+def test_template_destination_and_scalars(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LABEL", 'no\nservice: injected\n{{ env.OTHER }} <%= ENV["OTHER"] %>')
+    Path(".env").write_text("TEMPLATE_DOMAIN=example.org\n")
+    project.write_text("""service: sample
+image: team/{{ destination }}
+servers: [app.test]
+env:
+  clear:
+    LABEL: {{ env.LABEL }}
+    MODE: "{{ env.get('NONEXISTENT_MODE', 'off') }}"
+{% if destination == "qa" %}
+builder:
+  context: "{{ project_root }}/build"
+{% endif %}
+""")
+    project.with_suffix(".qa.yml").write_text("""proxy:
+  host: {{ destination }}.{{ env.TEMPLATE_DOMAIN }}
+  app_port: {{ 8000 + 80 }}
+""")
+    cfg = load(project, "qa")
+    assert cfg.image == "team/qa" and cfg.service == "sample"
+    assert cfg.builder.context == f"{project.parent}/build"
+    proxy = cfg.servers["web"].proxy
+    assert proxy and proxy.host == "qa.example.org" and proxy.app_port == 8080
+    assert cfg.env.clear == {
+        "LABEL": 'no\nservice: injected\n{{ env.OTHER }} <%= ENV["OTHER"] %>',
+        "MODE": "off",
+    }
+
+
+def test_private_secrets_override(project: Path) -> None:
+    project.write_text(
+        SAMPLE
+        + """
+{% if private_secrets(".data/production.env") %}
+secrets_path: .data/production.env
+{% endif %}
+"""
+    )
+    assert load(project).secrets_path == Path(".kamal/secrets")
+    private = Path(".data/production.env")
+    private.parent.mkdir()
+    private.write_text("DB_PASSWORD=cached\n")
+    private.chmod(0o644)
+    with pytest.raises(ValueError, match="chmod 600"):
+        load(project)
+    private.chmod(0o600)
+    assert Session(load(project)).secret("DB_PASSWORD") == "cached"
+    project.with_suffix(".qa.yml").write_text("{}")
+    assert load(project, "qa").secrets_path == Path(".kamal/secrets")
+    selected = Path(".data/production.env.qa")
+    selected.write_text("DB_PASSWORD=qa\n")
+    selected.chmod(0o644)
+    with pytest.raises(ValueError, match="chmod 600"):
+        load(project, "qa")
+    selected.chmod(0o600)
+    assert Session(load(project, "qa"), destination="qa").secret("DB_PASSWORD") == "qa"
+    common = Path(".data/production.env-common")
+    common.touch()
+    common.chmod(0o644)
+    with pytest.raises(ValueError, match="chmod 600"):
+        load(project, "qa")
+    common.chmod(0o600)
+    private.rename("target")
+    private.symlink_to("../target")
+    with pytest.raises(ValueError, match="regular file"):
+        load(project)
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "{% set mode %}{{ env.MODE }}{% endset %}",
+        "{% macro mode() %}{{ env.MODE }}{% endmacro %}",
+    ],
+)
+def test_template_rejects_block_captures(project: Path, block: str) -> None:
+    project.write_text(block + "\n" + SAMPLE)
+    with pytest.raises(ValueError, match="macros and block captures"):
+        load(project)
+
+
+@pytest.mark.parametrize(
+    "expression", ["env.MISSING_KAMAL_TEST", "env.__class__", "1 +", "1 / 0", "1 + 'x'"]
+)
+def test_template_fails_closed(project: Path, expression: str) -> None:
+    project.write_text(SAMPLE.replace("MODE: base", "MODE: {{ " + expression + " }}"))
+    with pytest.raises(ValueError, match="Invalid template in .*deploy.yml"):
+        load(project)

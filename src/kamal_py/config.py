@@ -1,5 +1,7 @@
 import os
 import re
+import secrets
+import stat
 from dataclasses import field
 from ipaddress import ip_address
 from pathlib import Path
@@ -7,6 +9,8 @@ from typing import Annotated, Any, Literal
 
 import yaml
 from dotenv import dotenv_values, load_dotenv
+from jinja2 import StrictUndefined, TemplateError, Undefined, nodes
+from jinja2.sandbox import ImmutableSandboxedEnvironment
 from pydantic import ConfigDict, Field, NonNegativeInt, PositiveInt, SecretStr, TypeAdapter
 from pydantic.dataclasses import dataclass
 
@@ -68,11 +72,13 @@ class Registry:
 
     @property
     def local_port(self) -> int | None:
+        """Return the registry port to forward for localhost registries."""
         if self.server and self.server.startswith("localhost:"):
             return TypeAdapter(Port).validate_python(self.server.split(":", 1)[1])
         return None
 
     def repository(self, name: str) -> str:
+        """Prefix the image name with the configured registry, if any."""
         return f"{self.server}/{name}" if self.server else name
 
 
@@ -123,6 +129,7 @@ class Builder:
 
     @property
     def arches(self) -> list[str]:
+        """Default to amd64 and arm64, or the host architecture for Docker's driver."""
         if self.arch is not None:
             return strings(self.arch)
         return [] if self.driver == "docker" else ["amd64", "arm64"]
@@ -225,6 +232,7 @@ class Role:
 
     @property
     def tagged(self) -> dict[str, list[str]]:
+        """Map each host to its tags, including an empty list for untagged hosts."""
         hosts: dict[str, list[str]] = {}
         for item in self.hosts:
             if isinstance(item, str):
@@ -331,6 +339,7 @@ class Config:
 
     @property
     def primary(self) -> str:
+        """Select the first host of the primary role for deployment locks."""
         return next(iter(self.servers[self.primary_role].tagged))
 
     def accessory_hosts(self, item: Accessory) -> list[str]:
@@ -438,9 +447,73 @@ def normalize(raw: Raw) -> Config:
     return TypeAdapter(Config).validate_python(data)
 
 
-def read_yaml(path: Path) -> Raw:
-    # Resolve environment lookups after parsing so values cannot add YAML keys.
-    """Parse YAML safely before resolving environment lookups."""
+def _secret_paths(path: Path, destination: str) -> tuple[Path, Path]:
+    if destination:
+        TypeAdapter(Name).validate_python(destination)
+    return Path(f"{path}-common"), Path(f"{path}.{destination}") if destination else path
+
+
+def _private_file(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("Expected a regular file owned by you with mode 0600 (chmod 600)")
+    return True
+
+
+def read_yaml(path: Path, destination: str = "") -> Raw:
+    """Render control flow first, then substitute scalar values after parsing YAML."""
+    source = path.read_text()
+    slots: dict[str, Scalar] = {}
+    prefix = f"kamal_{secrets.token_hex(12)}_"
+
+    def private_secrets(name: str) -> bool:
+        common, selected = _secret_paths(Path(name), destination)
+        if not _private_file(selected):
+            return False
+        _private_file(common)
+        return True
+
+    def placeholder(value: object) -> str:
+        # A raw interpolated string could introduce YAML keys or change type.
+        if isinstance(value, Undefined):
+            return str(value)  # StrictUndefined raises here.
+        if not isinstance(value, str | int | float | bool):
+            raise ValueError("Template expressions must produce a scalar value")
+        token = f"{prefix}{len(slots)}_"
+        slots[token] = value
+        return token
+
+    if any(marker in source for marker in ("{{", "{%", "{#")):
+        engine = ImmutableSandboxedEnvironment(
+            undefined=StrictUndefined, finalize=placeholder, keep_trailing_newline=True
+        )
+        engine.globals.clear()
+        try:
+            tree = engine.parse(source)
+            if any(
+                tree.find_all((nodes.Macro, nodes.AssignBlock, nodes.FilterBlock, nodes.CallBlock))
+            ):
+                raise ValueError("Jinja macros and block captures are unsupported. Use set x = ...")
+            source = engine.from_string(tree).render(
+                env=dict(os.environ),
+                destination=destination,
+                project_root=str(Path.cwd()),
+                private_secrets=private_secrets,
+            )
+        except (TemplateError, TypeError, ArithmeticError, LookupError) as exc:
+            line = getattr(exc, "lineno", None)
+            where = f"{path}:{line}" if line else str(path)
+            raise ValueError(f"Invalid template in {where} ({type(exc).__name__})") from None
+
+    pattern = re.compile(rf"""{prefix}\d+_|<%=\s*ENV\[['"](\w+)['"]\]\s*%>|<%""")
+
+    def replace(match: re.Match[str]) -> str:
+        if match[0] == "<%":
+            raise ValueError("Unsupported ERB. Use Jinja conditionals or ENV lookups.")
+        return os.environ[match[1]] if match[1] else scalar(slots[match[0]])
 
     def expand(value: object) -> object:
         if isinstance(value, dict):
@@ -448,24 +521,20 @@ def read_yaml(path: Path) -> Raw:
         if isinstance(value, list):
             return [expand(v) for v in value]
         if isinstance(value, str):
-            result = re.sub(
-                r"""<%=\s*ENV\[['"](\w+)['"]\]\s*%>""", lambda m: os.environ[m[1]], value
-            )
-            if "<%" in result:
-                raise ValueError("Unsupported ERB. Use plain YAML or ENV lookups.")
-            return result
+            return slots[value] if value in slots else pattern.sub(replace, value)
         return value
 
-    return mapping(expand(yaml.safe_load(path.read_text())))
+    return mapping(expand(yaml.safe_load(source)))
 
 
 def load(path: Path = Path("config/deploy.yml"), destination: str = "") -> Config:
     """Merge the destination override and validate the resulting deployment."""
     load_dotenv(Path(".env"))
-    raw = read_yaml(path)
     if destination:
         TypeAdapter(Name).validate_python(destination)
-        raw = merge(raw, read_yaml(path.with_suffix(f".{destination}.yml")))
+    raw = read_yaml(path, destination)
+    if destination:
+        raw = merge(raw, read_yaml(path.with_suffix(f".{destination}.yml"), destination))
     config = normalize(raw)
     if config.require_destination and not destination:
         raise ValueError("This service requires --destination")
@@ -474,11 +543,8 @@ def load(path: Path = Path("config/deploy.yml"), destination: str = "") -> Confi
 
 def read_secrets(path: Path, destination: str) -> dict[str, str]:
     """Read shared and destination-specific secrets without running shell commands."""
-    if destination:
-        TypeAdapter(Name).validate_python(destination)
     values: dict[str, str] = {}
-    for suffix in ("-common", f".{destination}" if destination else ""):
-        file = Path(f"{path}{suffix}")
+    for file in _secret_paths(path, destination):
         if file.is_file():
             for key, val in dotenv_values(file, interpolate=False).items():
                 if val is None:
