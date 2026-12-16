@@ -221,3 +221,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Kamal local checkout, type checker and deployment secrets
+reference/
+.ty/
+.kamal/secrets*
