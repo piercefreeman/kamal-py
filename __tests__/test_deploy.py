@@ -159,14 +159,13 @@ def test_deploy_with_1password(host: Path, monkeypatch: pytest.MonkeyPatch) -> N
         "DB_PASSWORD=op://vault/db/password\n"
     )
     Path("op").write_text("""#!/bin/sh
-case "$2" in
-    op://vault/registry/password) printf 'test-password' ;;
-    op://vault/db/password) printf 'private-db' ;;
-    *) exit 1 ;;
-esac
+echo "$@" >> op-calls
+test "$1" = inject || exit 1
+sed -e 's|{{ op://vault/registry/password }}|test-password|g' -e 's|{{ op://vault/db/password }}|private-db|g'
 """)
     Path("op").chmod(0o700)
     output = invoke("--verbose", "deploy", "-P") + (host / "commands").read_text()
+    assert Path("op-calls").read_text().splitlines() == ["inject"]
     assert "--password-stdin" in output
     assert all(secret not in output for secret in ("op://", "private-db", "test-password"))
     assert (host / ".kamal/apps/demo/env/roles/web.env").read_text() == "DB=private-db\n"

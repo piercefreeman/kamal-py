@@ -16,7 +16,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Literal, TypedDict, Unpack
 
-from pydantic import ConfigDict
+from pydantic import ConfigDict, Field, InstanceOf
 from pydantic.dataclasses import dataclass
 
 from kamal_py.config import SSH, Accessory, Config, Env, Name, Role, SecretFile, scalar
@@ -250,6 +250,10 @@ class Session:
     lock_interval: int = 15
     connected: bool = False
     show_progress: bool | None = None
+    # Pydantic drops cached properties on assignment, including version and connected.
+    _secret_file: InstanceOf[SecretFile] | None = Field(
+        default=None, init=False, exclude=True, repr=False
+    )
 
     def __post_init__(self) -> None:
         if self.roles and not any(matches(r, self.roles) for r in self.config.servers):
@@ -337,9 +341,12 @@ class Session:
                 raise ValueError("Supply --version or run inside a Git repository with a commit")
         return self.version
 
-    @cached_property
+    @property
     def _secrets(self) -> SecretFile:
-        return SecretFile(self.config.secrets_path, self.destination)
+        source = self.config.secrets_path, self.destination
+        if self._secret_file is None or self._secret_file.source != source:
+            self._secret_file = SecretFile(*source)
+        return self._secret_file
 
     async def prepare_secrets(self) -> None:
         """Resolve external references before using synchronous secret accessors."""

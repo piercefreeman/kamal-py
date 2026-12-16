@@ -11,7 +11,7 @@ The [NSA’s December 2026 guidance](https://www.nsa.gov/Press-Room/Press-Releas
 We kept Kamal’s deployment workflow and made some additional opinionated choices that make it easier to deploy software at scale.
 
 * **Use system OpenSSH.** Deployments inherit your SSH configuration and can negotiate [hybrid post-quantum key exchange](https://www.openssh.org/pq.html) when both ends support it. Upgrading OpenSSH gives deployments the same new algorithms as your terminal.
-* **Resolve secrets locally.** Put [1Password references](#1password) directly in `.kamal/secrets`. At deploy time, `kamal-py` calls `op read` without running the file as a shell script.
+* **Resolve secrets locally.** Put [1Password references](#1password) directly in `.kamal/secrets`. At deploy time, `kamal-py` reads them through the 1Password CLI without running the file as a shell script.
 
 Already using Kamal? Start with [Migrating from Ruby](#migrating-from-ruby).
 
@@ -95,11 +95,13 @@ DB_PASSWORD=op://Deploy/Production DB/password
 DATABASE_URL="postgresql://${DB_USER}:${DB_PASSWORD}@db:5432/app"
 ```
 
-References resolve locally through `op read`. The example assumes URL-safe credentials. For other credentials, store the complete URL as one field.
+The example assumes URL-safe credentials. For other credentials, store the complete URL as one field.
 
-Values returned by 1Password are used literally. Repeated references are cached during a session. `config` and `--dry-run` never contact 1Password.
+Each deployment resolves required references in one local CLI call. A single reference uses `op read`. Multiple references use [`op inject`](https://developer.1password.com/docs/cli/reference/commands/inject/) over stdin and stdout. The build, registry login, hooks and app roles share the same in-memory values. A new deployment reads fresh values. `config` and `--dry-run` never contact 1Password.
 
-Existing whole-value `KEY=$(op read "op://Deploy/Item/field")` entries also work. The legacy `2>/dev/null || echo ""` suffix makes a failed read return an empty string. Use it only for optional fields. Other shell substitutions and shell scripts are rejected. Move file selection into `deploy.yml` as shown above.
+[1Password controls authorization](https://developer.1password.com/docs/cli/app-integration-security/). If a prompt asks to use an SSH key, that’s a separate [SSH agent approval](https://developer.1password.com/docs/ssh/agent/authorization/).
+
+Existing whole-value `KEY=$(op read "op://Deploy/Item/field")` entries also work. The legacy `2>/dev/null || echo ""` suffix makes a failed read return an empty string. These optional fields are read separately, one at a time, so a missing field cannot fail the batch. Other shell substitutions and shell scripts are rejected. Move file selection into `deploy.yml` as shown above.
 
 ### Secrets and destinations
 
