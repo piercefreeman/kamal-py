@@ -3,7 +3,7 @@
 import asyncio
 import json
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 from kamal_py.runtime import Failure
 
@@ -19,8 +19,13 @@ async def read(*args: str) -> str:
 
 
 async def records[T](schema: type[T], *args: str) -> list[T]:
-    value = json.loads(await read(*args))
+    output = await read(*args)
     validate = TypeAdapter(schema).validate_python
-    if value == []:
-        raise ValueError(f"{args[0]} returned no matching records")
-    return [validate(row) for row in (value if isinstance(value, list) else [value])]
+    try:
+        value = json.loads(output)
+        if value == []:
+            raise ValueError(f"{args[0]} returned no matching records")
+        return [validate(row) for row in (value if isinstance(value, list) else [value])]
+    except json.JSONDecodeError, ValidationError:
+        # Validation errors may contain the entire credential record.
+        raise ValueError(f"{args[0]} returned an invalid response") from None

@@ -1,9 +1,9 @@
 import asyncio
+import traceback
 from typing import get_args
 from unittest.mock import AsyncMock
 
 import pytest
-from pydantic import ValidationError
 
 from kamal_py import onepassword, vault
 from kamal_py.adapters import _cli, onepassword as op
@@ -26,7 +26,7 @@ def test_env_uses_unprefixed_keys(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     ("adapter", "data", "expected"),
     [
-        ("bitwarden", '{"login":{"password":"test"}}', {"example": "test"}),
+        ("bitwarden", '{"fields":null,"login":{"password":"test"}}', {"example": "test"}),
         ("bitwarden-sm", '[{"key":"item","value":"test"}]', {"item": "test"}),
         ("lastpass", '[{"fullname":"name","password":"test"}]', {"name": "test"}),
         ("aws_secrets_manager", '{"field":"test"}', {"example/field": "test"}),
@@ -76,5 +76,26 @@ def test_validate_before_any_lookup(monkeypatch: pytest.MonkeyPatch, source: str
 @pytest.mark.parametrize("data", ["[]", '{"key":"example","value":3}', "[{}]"])
 def test_invalid_response(monkeypatch: pytest.MonkeyPatch, data: str) -> None:
     monkeypatch.setattr(_cli, "read", AsyncMock(return_value=data))
-    with pytest.raises((ValueError, ValidationError)):
+    with pytest.raises(ValueError):
         asyncio.run(vault.fetch_values(["example"], "bitwarden-sm", None, ""))
+
+
+def test_invalid_record_hides_secret_from_traceback(monkeypatch: pytest.MonkeyPatch) -> None:
+    data = '{"password":"private-sentinel"}'
+    monkeypatch.setattr(_cli, "read", AsyncMock(return_value=data))
+    with pytest.raises(ValueError, match="lpass returned an invalid response") as exc:
+        asyncio.run(vault.fetch_values(["example"], "lastpass", None, ""))
+    assert "private-sentinel" not in "".join(traceback.format_exception(exc.value))
+
+
+def test_bitwarden_only_requires_selected_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    data = """{"login":{"password":null},"fields":[
+        {"name":"unused","value":null}, {"name":"token","value":"test"}
+    ]}"""
+    monkeypatch.setattr(_cli, "read", AsyncMock(return_value=data))
+    assert asyncio.run(vault.fetch_values(["token"], "bitwarden", None, "item")) == {
+        "item/token": "test"
+    }
+    for path in ("item", "item/unused", "item/missing"):
+        with pytest.raises(ValueError, match="requested credential"):
+            asyncio.run(vault.fetch_values([path], "bitwarden", None, ""))
