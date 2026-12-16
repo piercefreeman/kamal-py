@@ -125,6 +125,31 @@ def test_rollout(host: Path) -> None:
     assert not (host / ".kamal/lock-demo").exists()
 
 
+def test_progress_stays_on_stderr(host: Path) -> None:
+    args = ["-c", "deploy.yml", "--version", "new", "deploy", "-P"]
+    result = CliRunner().invoke(cli, args, catch_exceptions=False)
+    assert result.exit_code == 0 and not result.stdout
+    log = result.stderr
+    assert "Deploy demo  new · 1 host" in log
+    assert log.index("Pull and verify image") < log.index("Boot web") < log.index("Boot jobs")
+    assert "Boot web  app.test" in log and "Deploy demo complete in" in log
+    assert not any(value in log for value in ("docker ", "test-password", "sensitive", "\x1b"))
+    quiet = CliRunner().invoke(cli, [*args, "-q"], catch_exceptions=False)
+    assert quiet.exit_code == 0 and not quiet.output
+
+
+def test_failed_post_deploy_has_no_success_summary(host: Path) -> None:
+    hook = Path(".kamal/hooks/post-deploy")
+    hook.parent.mkdir(parents=True)
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o700)
+    result = CliRunner().invoke(cli, "-c deploy.yml --version new deploy -P")
+    assert isinstance(result.exception, Failure)
+    assert "✗ Run hook  post-deploy" in result.stderr
+    assert "Deploy demo failed" in result.stderr and "complete" not in result.stderr
+    assert not (host / ".kamal/lock-demo").exists()
+
+
 def test_deploy_with_1password(host: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("REGISTRY_PASSWORD")
     monkeypatch.delenv("DB_PASSWORD")
@@ -211,6 +236,8 @@ def test_dry_run_no_hooks_or_remote_commands(host: Path) -> None:
     hook.write_text("#!/bin/sh\ntouch executed\n")
     hook.chmod(0o700)
     output = invoke("--dry-run", "setup")
+    assert "Preview  Setup demo" in output and "→ Boot web" in output
+    assert "✓" not in output and "complete in" not in output
     assert "docker buildx build" in output
     assert "test-password" not in output and "sensitive" not in output
     assert not Path("executed").exists()

@@ -5,7 +5,7 @@ from itertools import batched
 from typing import Literal
 
 from kamal_py.build import Build, pull, registry
-from kamal_py.containers import accessory_action, apps, filters
+from kamal_py.containers import App, accessory_action, apps, filters
 from kamal_py.proxy import APPS, deploy_route, proxy_action, route
 from kamal_py.runtime import Failure, Session
 
@@ -83,10 +83,16 @@ async def boot(s: Session, *, rollback: bool = False) -> None:
     """Prepare assets, gate the rollout on primary health and tag successful releases."""
     s.version = s.version or "latest" + s.suffix
     targets = apps(s)
+
+    async def start(app: App) -> None:
+        with s.output.step(f"Boot {app.key}", app.node.name):
+            await app.boot()
+
     if rollback:
-        for app in targets:
-            if not (await app.node.container_id(app.name)) and not s.dry:
-                raise Failure(f"Cannot roll back, {app.name} is unavailable on {app.node.name}")
+        with s.output.step("Check retained containers", s.version):
+            for app in targets:
+                if not (await app.node.container_id(app.name)) and not s.dry:
+                    raise Failure(f"Cannot roll back, {app.name} is unavailable on {app.node.name}")
     pages = s.config.error_pages_path
     if pages:
         for node in s.app_nodes:
@@ -97,7 +103,9 @@ async def boot(s: Session, *, rollback: bool = False) -> None:
                     "644",
                 )
     for app in targets:
-        await app.assets()
+        if app.role.proxy and app.role.asset_path:
+            with s.output.step(f"Prepare {app.key} assets", app.node.name):
+                await app.assets()
     hosts = [node.name for node in s.app_nodes]
     policy = s.config.boot
     limit = policy.limit or len(hosts)
@@ -105,23 +113,24 @@ async def boot(s: Session, *, rollback: bool = False) -> None:
         limit = max(1, len(hosts) * int(limit[:-1]) // 100)
     for index, group in enumerate(batched(hosts, limit, strict=False)):
         if index and policy.wait and not s.dry:
-            await asyncio.sleep(policy.wait)
+            with s.output.step("Wait between batches", f"{policy.wait}s"):
+                await asyncio.sleep(policy.wait)
         await s.hook("pre-app-boot", ",".join(group))
         batch = [app for app in targets if app.node.name in group]
         # The first healthy primary gates the rest of the rollout.
         if index == 0:
-            await batch.pop(0).boot()
+            await start(batch.pop(0))
         if policy.parallel_roles and not s.dry and batch:
             for group_apps in batched(batch, 16, strict=False):
                 results = await asyncio.gather(
-                    *(target.boot() for target in group_apps), return_exceptions=True
+                    *(start(target) for target in group_apps), return_exceptions=True
                 )
                 for result in results:
                     if isinstance(result, BaseException):
                         raise result
         else:
             for app in batch:
-                await app.boot()
+                await start(app)
         await s.hook("post-app-boot", ",".join(group))
     for node in s.app_nodes:
         if s.image != s.latest:
@@ -181,25 +190,31 @@ async def deploy(
     start = time.monotonic()
     targets = apps(s)
     await s.revision()
-    if mode == "setup":
-        await bootstrap(s)
-    if mode != "rollback":
-        if not skip_push:
-            await Build(s).push(no_cache=no_cache)
-        await pull(s)
-    async with s.locked(mode):
-        await s.hook("pre-deploy")
-        if mode in ("setup", "deploy"):
-            await proxy_action(s, "boot")
+    with s.output.deployment(mode, s.config.service, s.destination, s.version, len(s.app_nodes)):
         if mode == "setup":
-            await accessory_action(s, "boot", "all")
+            with s.output.step("Prepare servers", stream=True):
+                await bootstrap(s)
         if mode != "rollback":
-            for app in targets:
-                await app.stale(stop=True)
-        await boot(s, rollback=mode == "rollback")
-        if mode in ("setup", "deploy"):
-            await prune(s)
-    await s.hook("post-deploy", KAMAL_RUNTIME=str(round(time.monotonic() - start)))
+            if not skip_push:
+                await Build(s).push(no_cache=no_cache)
+            await pull(s)
+        async with s.locked(mode, rollout=True):
+            await s.hook("pre-deploy")
+            if mode in ("setup", "deploy"):
+                with s.output.step("Prepare network and proxy"):
+                    await proxy_action(s, "boot")
+            if mode == "setup" and s.accessories():
+                with s.output.step("Start accessories"):
+                    await accessory_action(s, "boot", "all")
+            if mode != "rollback":
+                with s.output.step("Check for stale containers"):
+                    for app in targets:
+                        await app.stale(stop=True)
+            await boot(s, rollback=mode == "rollback")
+            if mode in ("setup", "deploy"):
+                with s.output.step("Prune old releases"):
+                    await prune(s)
+        await s.hook("post-deploy", KAMAL_RUNTIME=str(round(time.monotonic() - start)))
 
 
 type AppAction = Literal["boot", "start", "restart", "stop", "remove", "live", "maintenance"]

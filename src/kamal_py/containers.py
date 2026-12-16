@@ -326,6 +326,7 @@ class App:
             else:
                 await self.wait()
         except BaseException as error:
+            self.s.output.stop_live()
             for operation in (
                 node.docker(
                     "inspect",
