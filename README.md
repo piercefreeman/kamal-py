@@ -1,6 +1,8 @@
 # kamal-py
 
-A native Python 3.14+ port of the Docker workflows in [Ruby Kamal 2.12.0](https://github.com/basecamp/kamal/tree/e3ec7b625399c1262865d5c63fd0be671eb6904e). The [command map](https://github.com/piercefreeman/kamal-py/blob/main/docs/docker-commands.md) traces 98 Docker call sites to the pinned source. The installed package runs independently of Ruby and the reference checkout.
+Deploy Docker containers from the command line or a typed Python API. `kamal-py` uses the system OpenSSH client, so it can connect directly to servers that require hybrid post-quantum key exchange when your local OpenSSH supports it.
+
+This independent Python 3.14+ port covers the Docker workflows in [Ruby Kamal 2.12.0](https://github.com/basecamp/kamal/tree/e3ec7b625399c1262865d5c63fd0be671eb6904e). It runs without Ruby.
 
 ## Install
 
@@ -47,7 +49,14 @@ env:
   secret: [DATABASE_URL]
 ```
 
-Provide the values in the environment or in `.kamal/secrets`. Keep secret files out of Git and the Docker build context. A destination such as `-d staging` deep-merges `config/deploy.staging.yml` over the base file and selects `.kamal/secrets.staging`. The shared `.kamal/secrets-common` loads first. A local `.env` supplies defaults without overriding exported variables. A file entry can refer to an exported variable with `KEY=$KEY`. Registry passwords go to Docker on stdin. The remote role and accessory env files use mode 0600. Docker env files preserve literal tabs and backslashes. Multiline secrets require a mounted file. The `secrets print`, `fetch` and `extract` commands deliberately emit secret values.
+### Secrets and destinations
+
+Set secret values in the environment or `.kamal/secrets`. Keep secret files out of Git and the Docker build context.
+
+* Use `-d staging` to merge `config/deploy.staging.yml` over the base config and load `.kamal/secrets.staging` after `.kamal/secrets-common`.
+* A local `.env` supplies defaults for missing variables. Use `KEY=$KEY` to reference an exported value in a secrets file.
+* Registry passwords go to Docker on stdin. Remote env files use mode 0600 and preserve literal tabs and backslashes. Mount multiline secrets as files.
+* `secrets print`, `fetch` and `extract` expose secret values in their output.
 
 ### Live commands
 
@@ -63,7 +72,11 @@ kamal-py app containers
 kamal-py rollback release-41
 ```
 
-With no explicit build context, a Git project builds a fresh checkout of HEAD. Use `builder.context: .` for working-tree builds or `build dev` for local dirty tags. The image carries a service label that is verified after pulling. A deployment locks the primary server, starts the proxy as needed and boots the primary role first. Each new proxy target must be accepted before its predecessor stops. Workers use Docker health or a second running-state check after the readiness delay. A later failure can leave earlier targets on the new release. Rollback checks for retained containers on all selected targets before changing any of them.
+By default, builds use a fresh checkout of HEAD. Use `builder.context: .` to include working-tree changes or `build dev` for local dirty tags.
+
+A deployment locks the primary server and checks the service label on each pulled image. The primary role starts first. The proxy must accept each new target before the old one stops. Workers use Docker health or a second running-state check after the readiness delay.
+
+A later failure can leave earlier targets on the new release. Rollback checks that all selected targets still have the requested version before changing any of them.
 
 `prune containers` retains five stopped containers by default. `remove` and `accessory remove` can delete service data. Review host selection, mounts and shared services before confirming. Treat deployment configs, executable hooks, Docker options and commands as trusted code.
 
@@ -76,12 +89,12 @@ from pathlib import Path
 from kamal_py import Config, Session, load
 from kamal_py.deploy import deploy
 
-config: Config = load(Path("src/kamal_py/starter.yml"))
+config: Config = load(Path("config/deploy.yml"))
 session = Session(config, version="demo", dry=True, roles="web")
 asyncio.run(deploy(session, "deploy", skip_push=True))
 ```
 
-The typed Typer CLI calls the same code. Pydantic dataclasses validate configuration, options and deployment state. Python on Whales builds local Buildx commands. Server-side operations use typed Python functions and individually quoted arguments over OpenSSH so file paths, registry sessions and Docker commands all refer to the same remote machine.
+Use the same `config/deploy.yml` created by `kamal-py init`. Set `dry=False` only when you are ready to deploy.
 
 ## Compatibility
 
@@ -90,7 +103,7 @@ The nine command groups are `app`, `accessory`, `build`, `proxy`, `registry`, `s
 * The YAML reader supports anchors, tagged hosts, destination overrides and simple `<%= ENV["KEY"] %>` lookups. Render arbitrary ERB and dynamic accessory files before use. Dotenv shell substitutions are rejected.
 * Vault helpers use already authenticated vendor CLIs for named lookups. They do not perform interactive sign-in. Use `--adapter env` for local variables.
 * OpenSSH handles authentication. Ruby-specific SSHKit pooling, inline private key data, Bundler setup, Ruby output plugins and OpenTelemetry export are outside this port. Unsupported config keys fail validation.
-* Log filters use Python regular expressions. CLI output and some options differ from Thor. Boot batches respect limits and wait intervals. Roles run sequentially unless `boot.parallel_roles` is enabled. SSH and vault processes run asynchronously. A separate process isolates the synchronous Buildx client, build secrets and checkout.
+* Log filters use Python regular expressions. CLI output and some options differ from Thor. Boot batches respect limits and wait intervals. Roles run sequentially unless `boot.parallel_roles` is enabled.
 
 ## Development
 
@@ -100,12 +113,7 @@ make test
 uv build
 ```
 
-Tests use temporary directories, fake SSH and Docker executables, and the real CLI. The source-map test and upstream starter test use the optional ignored checkout at `reference/kamal`. To reproduce it in another working copy, run the following commands.
-
-```sh
-git clone https://github.com/basecamp/kamal.git reference/kamal
-git -C reference/kamal checkout --detach e3ec7b625399c1262865d5c63fd0be671eb6904e
-```
+See the [Docker command map and reference test setup](https://github.com/piercefreeman/kamal-py/blob/main/docs/docker-commands.md) for all 98 upstream call sites.
 
 ## Releases
 

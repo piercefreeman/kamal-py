@@ -76,3 +76,17 @@ A role’s prefix is SERVICE-ROLE[-DESTINATION]. Selection filters include servi
 | prune:18, prune:20 | `ps -q -a FILTERS`, `rm ID` | prune containers. Filter by service, destination and created/exited/dead states. Keep the newest N |
 | prune:6 | `image prune --force --filter label=service=SERVICE` | prune dangling images |
 | prune:11, prune:32, prune:13 | `image ls FILTER --format '{{.ID}} {{.Repository}}:{{.Tag}}'`, `container ls -a FILTER --format '{{.Image}}'`, `rmi TAG` | prune images. Exclude referenced IDs and tags, dangling tags, latest and latest-* across destinations |
+
+## How commands run
+
+The Typer CLI and Python API share deployment functions. Pydantic dataclasses validate configuration, options and deployment state. A separate process runs Python on Whales for local Buildx commands. Remote commands run through system OpenSSH with individually quoted arguments. SSH and vault processes run asynchronously.
+
+## Reference tests
+
+The tests run the CLI in temporary directories with fake SSH and Docker executables. Two tests compare this command map and the starter configuration with the pinned upstream source. GitHub Actions checks out that source automatically. To run both tests locally, add the ignored reference checkout first.
+
+```sh
+git clone https://github.com/basecamp/kamal.git reference/kamal
+git -C reference/kamal checkout --detach e3ec7b625399c1262865d5c63fd0be671eb6904e
+make test
+```
