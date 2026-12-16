@@ -4,6 +4,8 @@ Deploy Docker containers from the command line or a typed Python API. `kamal-py`
 
 This independent Python 3.14+ port covers the Docker workflows in [Ruby Kamal 2.12.0](https://github.com/basecamp/kamal/tree/e3ec7b625399c1262865d5c63fd0be671eb6904e). It runs without Ruby.
 
+Already using Kamal? Start with [Migrating from Ruby](#migrating-from-ruby).
+
 ## Install
 
 Install the CLI from PyPI with [uv](https://docs.astral.sh/uv/). For a single invocation, use `uvx kamal-py --help`.
@@ -137,14 +139,99 @@ asyncio.run(deploy(session, "deploy", skip_push=True))
 
 Use the same `config/deploy.yml` created by `kamal-py init`. Set `dry=False` only when you are ready to deploy. Inside an async function, call `await session.prepare_secrets()` before accessing `session.secret(...)` directly. Deployment commands handle this automatically.
 
-## Compatibility
+## Migrating from Ruby
 
-The nine command groups are `app`, `accessory`, `build`, `proxy`, `registry`, `server`, `prune`, `lock` and `secrets`. Use `--help` on each. Use `--` before arguments belonging to the executed program.
+Keep your existing `config/deploy.yml`, including the service name, image, roles, tagged hosts and YAML anchors. You can run both CLIs side by side. Skip `init` and `setup` when migrating an existing deployment.
 
-* YAML anchors, tagged hosts, destination overrides and simple `<%= ENV["KEY"] %>` lookups still work. Convert Ruby logic to Jinja and render dynamic accessory files before use.
-* Vault helpers use already authenticated vendor CLIs for named lookups. They do not perform interactive sign-in. Use `--adapter env` for local variables.
-* OpenSSH handles authentication. Ruby-specific SSHKit pooling, inline private key data, Bundler setup, Ruby output plugins and OpenTelemetry export are outside this port. Unsupported config keys fail validation.
-* Log filters use Python regular expressions. CLI output and some options differ from Thor. Boot batches respect limits and wait intervals. Roles run sequentially unless `boot.parallel_roles` is enabled.
+The Python port adds a [typed API](#python-api), a command preview with `--dry-run`, and access to the key exchanges supported by your system OpenSSH client.
+
+**Version note.** The Jinja and 1Password examples require [commit ba53f58](https://github.com/piercefreeman/kamal-py/commit/ba53f58fe290d261bb3f2c9612e9e9638d110e30) or later. If you have the PyPI `0.1.0` release, run `uv tool install .` from a current checkout of `kamal-py` before trying those examples.
+
+### Update scripts and aliases
+
+Move global flags such as `-d`, `-r`, `-c` and `--version` before the command. Use `--` to separate a program's flags from Kamal's. For shell expansion, use `-- sh -c '...'`.
+
+| Ruby Kamal | kamal-py |
+| --- | --- |
+| `bundle exec kamal deploy -d staging` | `kamal-py -d staging deploy` |
+| `bin/kamal app logs -r workers -f` | `kamal-py -r workers app logs -f` |
+| `kamal app exec -i --reuse "bin/rails console"` | `kamal-py app exec -i --reuse -- bin/rails console` |
+
+Check `aliases` too. If an alias contains `deploy -d staging`, move the destination to the invocation. For example, define `ship: deploy` under `aliases` and run `kamal-py -d staging ship`.
+
+### Replace Ruby expressions
+
+Simple `<%= ENV["KEY"] %>` lookups still work. Replace Ruby conditionals, method calls and `ENV.fetch` with [Jinja templates](#templates). Run from the application root because `project_root` is the working directory.
+
+**Before** in `config/deploy.yml`
+
+```erb
+<% if File.file?(".data/production.env") %>
+secrets_path: .data/production.env
+<% end %>
+proxy:
+  host: <%= ENV.fetch("APP_DOMAIN", "app.example.com") %>
+builder:
+  context: <%= Kamal::Git.root %>
+```
+
+**After** in the same file
+
+```yaml
+{% if private_secrets(".data/production.env") %}
+secrets_path: .data/production.env
+{% endif %}
+proxy:
+  host: "{{ env.get('APP_DOMAIN', 'app.example.com') }}"
+builder:
+  context: "{{ project_root }}"
+```
+
+The new check also verifies ownership and permissions. With `-d staging` it checks `.data/production.env.staging`. If you used a shell `if` to source a cache in `.kamal/secrets`, move that choice into the template above.
+
+### Replace shell commands in secrets
+
+Keep `env.secret` and registry references in YAML. Change how the corresponding values are obtained in `.kamal/secrets`. The loader accepts dotenv assignments and specific `op read` forms. It never runs the file as a shell script.
+
+| Before | After |
+| --- | --- |
+| `DB_PASSWORD=$(op read "op://Deploy/DB/password")` | `DB_PASSWORD=op://Deploy/DB/password` |
+| `RAILS_MASTER_KEY=$(cat config/master.key)` | Export `RAILS_MASTER_KEY` in the calling shell or CI, then use `RAILS_MASTER_KEY=$RAILS_MASTER_KEY`. |
+
+The first rewrite is optional. Whole-value `$(op read "…")` still works. Replace chains of `kamal secrets fetch` and `kamal secrets extract` substitutions with one [1Password reference](#1password) per field. Authenticate the vendor CLI before deploying.
+
+### Check SSH and unsupported settings
+
+The Python CLI invokes your local `ssh`. If `ssh.proxy_command` tunnels to a second SSH daemon solely for Ruby Net::SSH, verify a direct connection to the primary port, then remove that setting. Keep any jump host your network requires.
+
+| Ruby setting or behavior | Migration |
+| --- | --- |
+| `ssh: {key_data: [SSH_PRIVATE_KEY]}` | Load the key into your local agent or use `ssh: {keys: ["~/.ssh/deploy"]}`. |
+| `sshkit` connection pooling and retries | Remove the block. Configure connection sharing in `~/.ssh/config` if needed. |
+| Accessory files ending in `.erb` | Render the file before deployment and point `files` at the rendered path. Jinja applies to deploy YAML only. |
+| `output.file`, `output.otel` and `hooks_output` | Remove these settings and capture output in your CI runner or logging system. |
+| Custom `run_directory` | Check existing mounts and lock paths before removing this key. The Python port uses `.kamal` under the SSH user's home. |
+
+### Preview the switch
+
+Run these from your app directory. Add `-d staging` before each command if you have a staging override.
+
+```sh
+kamal-py config
+kamal-py --dry-run --version preview deploy
+```
+
+Check the hosts, image tags, mounts and proxy targets. Unknown configuration keys fail validation. Use `kamal-py docs ssh` to inspect accepted settings.
+
+The preview skips SSH, hooks and vault reads. Verify those with a staging deployment before switching production. Run one deployment at a time while switching CLIs.
+
+### Compatibility
+
+The command groups are `app`, `accessory`, `build`, `proxy`, `registry`, `server`, `prune`, `lock` and `secrets`. Check each group's `--help` when porting automation that relies on Thor options or output.
+
+* Log filters use Python regular expressions.
+* Vault helpers use an authenticated vendor CLI. Use `--adapter env` for local variables.
+* Boot batches respect limits and wait intervals. Roles run sequentially unless `boot.parallel_roles` is enabled.
 
 ## Development
 
