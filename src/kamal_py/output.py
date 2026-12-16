@@ -4,7 +4,7 @@ import os
 import re
 import sys
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import cached_property
 from time import monotonic
 
@@ -59,23 +59,7 @@ class Reporter:
         self.dry = dry
         self.verbose = verbose
         self.console = _console()
-
-    def stop_live(self) -> None:
-        """Clear active spinners before a failed container streams its diagnostics."""
-        if self.enabled and self.console.is_interactive and not self.verbose:
-            self._live.stop()
-
-    @cached_property
-    def _live(self) -> Progress:
-        return Progress(
-            SpinnerColumn(style="cyan"),
-            TextColumn("{task.description}", markup=False),
-            TimeElapsedColumn(),
-            console=self.console,
-            transient=True,
-            redirect_stdout=False,
-            redirect_stderr=False,
-        )
+        self._streams = 0
 
     @contextmanager
     def deployment(
@@ -130,23 +114,54 @@ class Reporter:
             return
         start = monotonic()
         task = None
-        if stream or self.verbose:
+        if stream or self.verbose or "CI" in os.environ:
             self.console.print(Text.assemble(("  → ", "cyan"), line), soft_wrap=True)
         elif self.console.is_interactive:
             task = self._live.add_task(line.plain, total=None)
-            if len(self._live.task_ids) == 1:
+            if not self._streams and len(self._live.task_ids) == 1:
                 self._live.start()
         mark = ("  ✗ ", "bold red")
         try:
-            yield
+            with self.pause() if stream else nullcontext():
+                yield
             mark = ("  ✓ ", "green")
         finally:
             if task is not None:
                 self._live.remove_task(task)
                 if not self._live.task_ids:
                     self._live.stop()
+                elif not self._streams:
+                    self._live.refresh()
             if aligned:
                 line.pad_right(max(0, 49 - line.cell_len))
             self.console.print(
                 Text.assemble(mark, line, (f"  {_elapsed(start)}", "dim")), soft_wrap=True
             )
+
+    @contextmanager
+    def pause(self) -> Generator[None]:
+        """Let child processes write directly until the last concurrent stream closes."""
+        if not self.enabled or self.dry or self.verbose or not self.console.is_interactive:
+            yield
+            return
+        if not self._streams and self._live.task_ids:
+            self._live.stop()
+        self._streams += 1
+        try:
+            yield
+        finally:
+            self._streams -= 1
+            if not self._streams and self._live.task_ids:
+                self._live.start()
+
+    @cached_property
+    def _live(self) -> Progress:
+        return Progress(
+            SpinnerColumn(style="cyan"),
+            TextColumn("{task.description}", markup=False),
+            TimeElapsedColumn(),
+            console=self.console,
+            transient=True,
+            redirect_stdout=False,
+            redirect_stderr=False,
+        )
