@@ -1,10 +1,19 @@
 # kamal-py
 
-A native Python 3.14 port of the Docker workflows in [Ruby Kamal 2.12.0](https://github.com/basecamp/kamal/tree/e3ec7b625399c1262865d5c63fd0be671eb6904e). The [command map](docs/docker-commands.md) traces 98 Docker call sites to the pinned source. The installed package runs independently of Ruby and the reference checkout.
+A native Python 3.14+ port of the Docker workflows in [Ruby Kamal 2.12.0](https://github.com/basecamp/kamal/tree/e3ec7b625399c1262865d5c63fd0be671eb6904e). The [command map](https://github.com/piercefreeman/kamal-py/blob/main/docs/docker-commands.md) traces 98 Docker call sites to the pinned source. The installed package runs independently of Ruby and the reference checkout.
+
+## Install
+
+Install the CLI from PyPI with [uv](https://docs.astral.sh/uv/). For a single invocation, use `uvx kamal-py --help`.
+
+```sh
+uv tool install kamal-py
+kamal-py --help
+```
 
 ## Try it locally
 
-Install [uv](https://docs.astral.sh/uv/) and run these commands in this directory. The preview needs neither a Docker daemon nor a server.
+From a checkout of the repository, run these commands to preview a deployment without a Docker daemon or server.
 
 ```sh
 uv sync --locked
@@ -17,7 +26,7 @@ Put global flags before the command. The preview prints local and remote command
 
 ## Use in an application
 
-Run `uv tool install .` here, then change to the application repository. The CLI is named `kamal-py` so it can coexist with the Ruby executable.
+After installation, run these commands in the application repository. The CLI is named `kamal-py` so it can coexist with the Ruby executable.
 
 ```sh
 kamal-py init
@@ -25,7 +34,7 @@ kamal-py config
 kamal-py --dry-run --version test deploy
 ```
 
-Edit [the starter](src/kamal_py/starter.yml) in `config/deploy.yml` to set the image, SSH host, proxy domain, container port and health path. The sample uses a localhost registry with reverse SSH forwarding. For a remote registry use a server name, username and secret reference.
+Edit [the starter](https://github.com/piercefreeman/kamal-py/blob/main/src/kamal_py/starter.yml) in `config/deploy.yml` to set the image, SSH host, proxy domain, container port and health path. The sample uses a localhost registry with reverse SSH forwarding. For a remote registry use a server name, username and secret reference.
 
 ```yaml
 registry:
@@ -98,4 +107,8 @@ git clone https://github.com/basecamp/kamal.git reference/kamal
 git -C reference/kamal checkout --detach e3ec7b625399c1262865d5c63fd0be671eb6904e
 ```
 
-The [MIT license](LICENSE) includes the upstream copyright notice.
+## Releases
+
+Push a version tag such as `v0.1.1` on the commit to release. [GitHub Actions](https://github.com/piercefreeman/kamal-py/actions/workflows/test.yml) tests the commit, sets the package version from the tag in CI, builds a universal wheel and source archive, and checks the installed CLI. Only the release job can publish to [PyPI](https://pypi.org/project/kamal-py/) through the `pypi` environment using Trusted Publishing.
+
+The [MIT license](https://github.com/piercefreeman/kamal-py/blob/main/LICENSE) includes the upstream copyright notice.
