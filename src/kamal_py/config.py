@@ -532,15 +532,20 @@ def read_yaml(path: Path, destination: str = "") -> Raw:
     return mapping(expand(yaml.safe_load(source)))
 
 
-def load(path: Path = Path("config/deploy.yml"), destination: str = "") -> Config:
-    """Merge the destination override and validate the resulting deployment."""
+def load_raw(path: Path, destination: str) -> Raw:
+    """Merge the selected files before an alias can supply its own destination."""
     load_dotenv(Path(".env"))
     if destination:
         TypeAdapter(Name).validate_python(destination)
     raw = read_yaml(path, destination)
     if destination:
         raw = merge(raw, read_yaml(path.with_suffix(f".{destination}.yml"), destination))
-    config = normalize(raw)
+    return raw
+
+
+def load(path: Path = Path("config/deploy.yml"), destination: str = "") -> Config:
+    """Validate the deployment after resolving the destination."""
+    config = normalize(load_raw(path, destination))
     if config.require_destination and not destination:
         raise ValueError("This service requires --destination")
     return config
