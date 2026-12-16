@@ -60,6 +60,7 @@ dependencies = [
     { name = "python-dotenv" },
     { name = "python-on-whales" },
     { name = "pyyaml" },
+    { name = "rich" },
     { name = "typer" },
 ]
 
@@ -78,6 +79,7 @@ requires-dist = [
     { name = "python-dotenv", specifier = ">=1.2.4" },
     { name = "python-on-whales", specifier = ">=0.81.0" },
     { name = "pyyaml", specifier = ">=6.0.5" },
+    { name = "rich", specifier = ">=14" },
     { name = "typer", specifier = ">=0.29.3" },
 ]
 

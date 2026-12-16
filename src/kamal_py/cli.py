@@ -23,6 +23,7 @@ from typer.core import TyperGroup, TyperOption
 from kamal_py import build, deploy, proxy
 from kamal_py.config import Config, ProxyRun, load, load_raw, read_secrets
 from kamal_py.containers import AccessoryAction, accessory_action, apps, execute, logs
+from kamal_py.output import error
 from kamal_py.runtime import Failure, Session
 from kamal_py.vault import VaultAdapter, fetch_values
 
@@ -166,7 +167,7 @@ class Settings:
     roles: str
     primary: bool
     dry: bool
-    verbose: bool
+    verbose: bool | None
     skip_hooks: bool
     lock_wait: int
     interval: int
@@ -197,8 +198,9 @@ def root(
         typer.Option("--dry-run", help="Preview commands without invoking Docker, SSH or hooks."),
     ] = False,
     verbose: Annotated[
-        bool, typer.Option("--verbose/--quiet", "-v/-q", help="Print commands as they run.")
-    ] = False,
+        bool | None,
+        typer.Option("--verbose/--quiet", "-v/-q", help="Show commands or hide progress."),
+    ] = None,
     skip_hooks: Annotated[bool, typer.Option("--skip-hooks", "-H")] = False,
     lock_wait: bool = False,
     lock_wait_timeout: Annotated[int, typer.Option(min=1)] = 900,
@@ -231,10 +233,11 @@ async def session(ctx: typer.Context, *, connect: bool = True) -> Session:
         o.roles,
         o.primary,
         o.dry,
-        o.verbose,
+        o.verbose is True,
         o.skip_hooks,
         o.lock_wait,
         o.interval,
+        show_progress=o.verbose is not False,
     )
     if connect:
         await s.connect()
@@ -429,12 +432,13 @@ async def registry_action(
     s = await session(ctx, connect=False)
     if s.config.registry.local_port and ctx.info_name in ("login", "logout"):
         raise ValueError("Use setup or remove with a local registry")
-    await build.registry(
-        s,
-        remove=ctx.info_name in ("logout", "remove"),
-        local=not skip_local,
-        remote=not skip_remote,
-    )
+    with s.output.step(f"Registry {ctx.info_name}", s.config.registry.server or "Docker Hub"):
+        await build.registry(
+            s,
+            remove=ctx.info_name in ("logout", "remove"),
+            local=not skip_local,
+            remote=not skip_remote,
+        )
 
 
 @server.command()
@@ -469,14 +473,18 @@ async def acquire(
     ctx: typer.Context, message: Annotated[str, typer.Option("--message", "-m")]
 ) -> None:
     """Manually hold the service lock until release."""
-    await (await session(ctx)).acquire(message)
+    s = await session(ctx)
+    with s.output.step("Acquire lock", s.config.primary):
+        await s.acquire(message)
 
 
 @lock.command()
 @_async_cli
 async def release(ctx: typer.Context) -> None:
     """Manually release the deployment lock."""
-    await (await session(ctx)).release()
+    s = await session(ctx)
+    with s.output.step("Release lock", s.config.primary):
+        await s.release()
 
 
 @lock.command()
@@ -874,17 +882,14 @@ def main() -> None:
         cli()
     except (yaml.YAMLError, ValidationError) as exc:
         if isinstance(exc, ValidationError):
-            for error in exc.errors(include_input=False, include_url=False):
-                print(".".join(map(str, error["loc"])), error["msg"], file=sys.stderr)
+            for issue in exc.errors(include_input=False, include_url=False):
+                error(" ".join(filter(None, [".".join(map(str, issue["loc"])), issue["msg"]])))
         else:
             mark = getattr(exc, "problem_mark", None)
-            print(
-                f"Invalid YAML near line {mark.line + 1}" if mark else "Invalid YAML",
-                file=sys.stderr,
-            )
+            error(f"Invalid YAML near line {mark.line + 1}" if mark else "Invalid YAML")
         raise SystemExit(2) from None
     except (Failure, ValueError, OSError, KeyError, ClientNotFoundError, re.error) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        error(str(exc))
         for note in getattr(exc, "__notes__", ()):
-            print(note, file=sys.stderr)
+            error(note, "Note")
         raise SystemExit(1) from None

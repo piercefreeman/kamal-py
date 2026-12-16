@@ -132,6 +132,23 @@ A later failure can leave earlier targets on the new release. Rollback checks th
 
 `prune containers` retains five stopped containers by default. `remove` and `accessory remove` can delete service data. Review host selection, mounts and shared services before confirming. Treat deployment configs, executable hooks, Docker options and commands as trusted code.
 
+### Deployment progress
+
+The CLI shows the service, destination, revision and host count, then times each step. During a parallel rollout you can see which roles are still starting on each host. For example, a rollback might look like this.
+
+>     Rollback shop  staging · release-41 · 1 host
+>       ✓ Acquire lock               app.example.com         85ms
+>       ✓ Check retained containers  release-41              61ms
+>       ✓ Boot web                   app.example.com         1.3s
+>       ✓ Boot jobs                  app.example.com         2.1s
+>     ✓ Rollback shop complete in 3.8s
+
+Progress goes to stderr. CI, redirected stderr and `NO_COLOR=1` get plain lines without animation. With `CI` set, each step logs when it starts and finishes. Command results such as `config` stay on stdout.
+
+* `-v` or `--verbose` shows redacted commands and Docker pull output.
+* `-q` or `--quiet` hides progress. Errors, warnings and output from builds, hooks and programs still appear.
+* `--dry-run` shows planned commands, even with `-q`. It never reports a completed deployment.
+
 ## Python API
 
 ```python
@@ -146,7 +163,7 @@ session = Session(config, version="demo", dry=True, roles="web")
 asyncio.run(deploy(session, "deploy", skip_push=True))
 ```
 
-Use the same `config/deploy.yml` created by `kamal-py init`. Set `dry=False` only when you are ready to deploy. Inside an async function, call `await session.prepare_secrets()` before accessing `session.secret(...)` directly. Deployment commands handle this automatically.
+Use the same `config/deploy.yml` created by `kamal-py init`. Pass `show_progress=True` to `Session` for the CLI progress display. Set `dry=False` only when you are ready to deploy. Inside an async function, call `await session.prepare_secrets()` before accessing `session.secret(...)` directly. Deployment commands handle this automatically.
 
 ## Migrating from Ruby
 

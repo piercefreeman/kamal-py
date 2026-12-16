@@ -9,7 +9,7 @@ import sys
 import time
 from asyncio.subprocess import DEVNULL, PIPE, STDOUT
 from collections.abc import AsyncGenerator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from fnmatch import fnmatchcase
 from functools import cached_property
@@ -20,6 +20,7 @@ from pydantic import ConfigDict
 from pydantic.dataclasses import dataclass
 
 from kamal_py.config import SSH, Accessory, Config, Env, Name, Role, SecretFile, scalar
+from kamal_py.output import Reporter, trace
 
 
 class Failure(RuntimeError):
@@ -139,7 +140,7 @@ class Node:
         label = self.name or "local"
         if self.dry or self.verbose:
             route = f" -R {forward}" if forward else ""
-            print(f"[{label}{route}] {redact(argv)}", file=sys.stderr)
+            trace(label + route, redact(argv))
         if self.dry:
             return ""
         cmd = [*self.ssh_args(interactive, forward), shlex.join(argv)] if self.name else list(argv)
@@ -248,6 +249,7 @@ class Session:
     lock_wait: int = 0
     lock_interval: int = 15
     connected: bool = False
+    show_progress: bool | None = None
 
     def __post_init__(self) -> None:
         if self.roles and not any(matches(r, self.roles) for r in self.config.servers):
@@ -258,6 +260,11 @@ class Session:
     def node(self, name: str = "") -> Node:
         """Return a remote executor or the local client for an empty host."""
         return Node(name, self.config.ssh, self.dry, self.verbose)
+
+    @cached_property
+    def output(self) -> Reporter:
+        """Share a single progress display across concurrent roles."""
+        return Reporter(enabled=bool(self.show_progress), dry=self.dry, verbose=self.verbose)
 
     def selected(self, host: str) -> bool:
         """Apply host globs and the primary-only selector together."""
@@ -382,7 +389,8 @@ class Session:
             if name in ("pre-deploy", "post-deploy"):
                 await self.prepare_secrets()
                 values = self.values
-            await self.node().run(str(path.resolve()), env=values | env, stream=True)
+            with self.output.step("Run hook", name, stream=True):
+                await self.node().run(str(path.resolve()), env=values | env, stream=True)
 
     async def connect(self) -> None:
         """Run the pre-connect hook once before network operations."""
@@ -433,19 +441,34 @@ class Session:
         await node.run("rmdir", path)
 
     @asynccontextmanager
-    async def locked(self, message: str) -> AsyncGenerator[None]:
+    async def locked(self, message: str, *, rollout: bool = False) -> AsyncGenerator[None]:
         """Hold the deployment lock and preserve the original exception on cleanup failure."""
-        token = await self.acquire(message)
-        try:
-            yield
-        except BaseException as error:
+        action = (
+            nullcontext()
+            if rollout
+            else self.output.step(message.capitalize(), self.service, stream=True)
+        )
+        with action:
+            token = None
             try:
+                with (
+                    self.output.step("Acquire lock", self.config.primary)
+                    if rollout
+                    else nullcontext()
+                ):
+                    token = await self.acquire(message)
+                yield
+            except BaseException as error:
+                if token is not None:
+                    try:
+                        await self.release(token)
+                    except (Failure, OSError) as cleanup:
+                        error.add_note(
+                            f"Lock release failed. Check lock status before retrying. {cleanup}"
+                        )
+                raise
+            else:
                 await self.release(token)
-            except (Failure, OSError) as cleanup:
-                error.add_note(f"Lock release failed. Check lock status before retrying. {cleanup}")
-            raise
-        else:
-            await self.release(token)
 
     async def audit(self, node: Node, event: str) -> None:
         """Append a timestamped event to the service audit log on a host."""

@@ -260,7 +260,8 @@ class App:
         current = await self.current()
         for name in names:
             if name != current and name.startswith(self.prefix + "-"):
-                print(f"{self.node.name} stale container {name}")
+                with self.s.output.pause():
+                    print(f"{self.node.name} stale container {name}", flush=True)
                 if stop:
                     await self.stop(name)
 
@@ -326,22 +327,23 @@ class App:
             else:
                 await self.wait()
         except BaseException as error:
-            for operation in (
-                node.docker(
-                    "inspect",
-                    "--format",
-                    "{{json .State.Health}}",
-                    self.name,
-                    stream=True,
-                    check=False,
-                ),
-                node.docker("logs", "--tail", "50", self.name, stream=True, check=False),
-                self.stop(self.name),
-            ):
-                try:
-                    await operation
-                except (Failure, OSError) as cleanup:
-                    error.add_note(f"Cleanup of {self.name} failed: {cleanup}")
+            with self.s.output.pause():
+                for operation in (
+                    node.docker(
+                        "inspect",
+                        "--format",
+                        "{{json .State.Health}}",
+                        self.name,
+                        stream=True,
+                        check=False,
+                    ),
+                    node.docker("logs", "--tail", "50", self.name, stream=True, check=False),
+                    self.stop(self.name),
+                ):
+                    try:
+                        await operation
+                    except (Failure, OSError) as cleanup:
+                        error.add_note(f"Cleanup of {self.name} failed: {cleanup}")
             if clash:
                 try:
                     if await node.container_id(self.name):

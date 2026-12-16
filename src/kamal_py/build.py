@@ -5,7 +5,7 @@ import re
 import sys
 import tempfile
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
 from functools import cached_property
 from pathlib import Path
@@ -15,6 +15,7 @@ from pydantic import SecretStr, TypeAdapter
 
 from kamal_py.buildx import BuildRequest
 from kamal_py.config import Registry
+from kamal_py.output import warning
 from kamal_py.runtime import Failure, Node, Session, flags
 
 LOCAL_REGISTRY = "kamal-docker-registry"
@@ -93,21 +94,26 @@ async def pull(s: Session) -> None:
     reg = s.config.registry
     seeds: dict[str, Node] = {}
     nodes = s.app_nodes
+    prepare = len(nodes) > 1 or (not reg.local_port and (reg.username or reg.password))
     for node in nodes:
-        await login(s, node, reg)
-        if len(nodes) > 1:
-            mirror = await node.docker(
-                "info", "--format", "{{index .RegistryConfig.Mirrors 0}}", check=False
-            )
-            if mirror:
-                seeds.setdefault(mirror, node)
+        with s.output.step("Prepare registry", node.name) if prepare else nullcontext():
+            await login(s, node, reg)
+            if len(nodes) > 1:
+                mirror = await node.docker(
+                    "info", "--format", "{{index .RegistryConfig.Mirrors 0}}", check=False
+                )
+                if mirror:
+                    seeds.setdefault(mirror, node)
+    # Keep the existing Python API stream, and show Docker's layer output in verbose CLI mode.
+    stream = s.verbose or s.show_progress is None
     for node in [*seeds.values(), *(n for n in nodes if n not in seeds.values())]:
-        await node.docker("image", "rm", "--force", s.image, check=False)
-        await node.docker("pull", s.image, forward=reg.local_port, stream=True)
-        label = await node.docker("inspect", "-f", "{{ .Config.Labels.service }}", s.image)
-        if not s.dry and label != s.config.service:
-            raise Failure(f"{s.image} on {node.name} has the wrong service label")
-        await s.audit(node, "Pulled")
+        with s.output.step("Pull and verify image", node.name, stream=stream):
+            await node.docker("image", "rm", "--force", s.image, check=False)
+            await node.docker("pull", s.image, forward=reg.local_port, stream=stream)
+            label = await node.docker("inspect", "-f", "{{ .Config.Labels.service }}", s.image)
+            if not s.dry and label != s.config.service:
+                raise Failure(f"{s.image} on {node.name} has the wrong service label")
+            await s.audit(node, "Pulled")
 
 
 class Build:
@@ -205,8 +211,14 @@ class Build:
         self, *, output: str = "registry", dev: bool = False, no_cache: bool = False
     ) -> None:
         """Build version and latest tags and export to the requested destination."""
+        await self.s.revision()
+        with self.s.output.step(
+            "Build image", self.s.image + ("-dirty" if dev else ""), stream=True
+        ):
+            await self._build(output, dev, no_cache)
+
+    async def _build(self, output: str, dev: bool, no_cache: bool) -> None:
         s, b = self.s, self.b
-        await s.revision()
         await s.connect()
         await self.node.docker("--version")
         await self.node.docker("buildx", "version")
@@ -323,10 +335,7 @@ class Build:
             return
         head = await self.node.run("git", "rev-parse", "HEAD")
         if await self.node.run("git", "status", "--porcelain"):
-            print(
-                "Building committed files only. Use build dev to include local edits.",
-                file=sys.stderr,
-            )
+            warning("Building committed files only. Use build dev to include local edits.")
         with tempfile.TemporaryDirectory(prefix="kamal-") as tmp:
             await self.node.run("git", "clone", "--quiet", "--no-checkout", "--", root, tmp)
             await self.node.run("git", "checkout", "--quiet", "--detach", head, cwd=Path(tmp))
@@ -381,7 +390,7 @@ class Build:
             f.removeprefix("./") for f in included
         }
         if dirty:
-            print("Working tree changes in build:", *sorted(dirty), sep="\n", file=sys.stderr)
+            warning("Working tree changes in build:\n" + "\n".join(sorted(dirty)))
 
 
 def platforms(arches: list[str]) -> str:
