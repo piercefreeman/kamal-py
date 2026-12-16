@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+import secrets
 
 type Reference = tuple[str, bool]
 
@@ -25,50 +26,79 @@ def reference(value: str, key: str) -> Reference | None:
     return None
 
 
-async def _read(address: str, account: str | None, optional: bool) -> str:
-    if not re.fullmatch(r"op://[^/\r\n\0]+/[^/\r\n\0]+/[^\r\n\0]+", address):
-        raise ValueError("Invalid 1Password reference. Expected op://vault/item/field")
+async def _run(args: list[str], account: str | None, template: bytes | None = None) -> bytes | None:
     try:
         proc = await asyncio.create_subprocess_exec(
             "op",
-            "read",
-            address,
-            "--no-newline",
+            *args,
             *(["--account", account] if account else []),
-            stdin=asyncio.subprocess.DEVNULL,
+            stdin=asyncio.subprocess.PIPE if template else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
     except FileNotFoundError:
         raise ValueError("Install the 1Password CLI (op) to read 1Password secrets") from None
     try:
-        stdout, _ = await proc.communicate()
+        stdout, _ = await proc.communicate(template)
     except asyncio.CancelledError:
         if proc.returncode is None:
             proc.terminate()
             await proc.wait()
         raise
-    if proc.returncode:
-        if optional:
-            return ""
-        raise ValueError("1Password read failed. Check the reference and your op session.")
-    return stdout.decode()
+    return None if proc.returncode else stdout
+
+
+async def _batch(addresses: list[str], account: str | None) -> list[bytes] | None:
+    if len(addresses) == 1:
+        value = await _run(["read", addresses[0], "--no-newline"], account)
+        return [value] if value is not None else None
+
+    # op inject substitutes verbatim. Frame the values so newlines, quotes and empty
+    # fields are preserved without parsing a secret as dotenv, JSON or shell input.
+    marker = secrets.token_hex(32).encode()
+    slots = [b"{{ " + address.encode() + b" }}" for address in addresses]
+    template = marker.join([b"", *slots, b""])
+    output = await _run(["inject"], account, template)
+    if output is None:
+        return None
+    parts = output.removesuffix(b"\n").split(marker)
+    if (
+        len(parts) != len(slots) + 2
+        or parts[0]
+        or parts[-1]
+        or any(value == slot for value, slot in zip(parts[1:-1], slots, strict=True))
+    ):
+        raise ValueError("Invalid response from 1Password")
+    return parts[1:-1]
 
 
 async def read_many(refs: dict[Reference, str], account: str | None = None) -> dict[Reference, str]:
-    """Resolve unique references with at most four local op processes at once."""
-    limit = asyncio.Semaphore(4)
+    """Fetch required secrets together and isolate optional reads that may fail."""
+    required: list[str] = []
+    for (address, optional), key in refs.items():
+        if not re.fullmatch(r"op://[^/\r\n\0]+/[^/\r\n\0]+/[^\r\n\0]+", address) or any(
+            char in address for char in "{}$"
+        ):
+            raise ValueError(f"{key}: Invalid 1Password reference. Expected op://vault/item/field")
+        if not optional:
+            required.append(address)
 
-    async def read(ref: Reference) -> str:
-        async with limit:
-            return await _read(ref[0], account, ref[1])
+    values: dict[str, bytes] = {}
+    if required:
+        batch = await _batch(required, account)
+        if batch is None:
+            names = ", ".join(dict.fromkeys(refs[address, False] for address in required))
+            raise ValueError(
+                f"{names}: 1Password read failed. Check the references and your op session."
+            )
+        values.update(zip(required, batch, strict=True))
 
-    results = await asyncio.gather(*(read(ref) for ref in refs), return_exceptions=True)
-    values: dict[Reference, str] = {}
-    for ref, result in zip(refs, results, strict=True):
-        if isinstance(result, ValueError):
-            raise ValueError(f"{refs[ref]}: {result}") from None
-        if isinstance(result, BaseException):
-            raise result
-        values[ref] = result
-    return values
+    # One missing optional field would abort the entire inject. Serialize these
+    # lookups so they share the terminal authorization and never race the first.
+    for address, optional in refs:
+        if optional and address not in values:
+            values[address] = await _run(["read", address, "--no-newline"], account) or b""
+    try:
+        return {ref: values[ref[0]].decode() for ref in refs}
+    except UnicodeDecodeError:
+        raise ValueError("1Password returned a non-UTF-8 secret") from None

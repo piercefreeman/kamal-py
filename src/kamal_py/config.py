@@ -566,6 +566,8 @@ class SecretFile:
     """Parse both dotenv layers once and share vault lookups across deployment tasks."""
 
     def __init__(self, path: Path, destination: str) -> None:
+        self.source = path, destination
+        self.failure: str | None = None
         self.entries: list[tuple[str, str | onepassword.Reference]] = []
         self.pending: dict[onepassword.Reference, str] = {}
         self.resolved: dict[onepassword.Reference, str] = {}
@@ -581,8 +583,14 @@ class SecretFile:
     async def resolve(self) -> None:
         """Read the vault once, even if multiple roles boot concurrently."""
         async with self.lock:
+            if self.failure is not None:
+                raise ValueError(self.failure)
             if self.pending:
-                self.resolved = await onepassword.read_many(self.pending)
+                try:
+                    self.resolved = await onepassword.read_many(self.pending)
+                except ValueError as exc:
+                    self.failure = str(exc)
+                    raise
                 self.pending.clear()
 
     @cached_property

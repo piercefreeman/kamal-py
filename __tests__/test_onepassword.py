@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 from pathlib import Path
 
@@ -63,27 +64,101 @@ OPTIONAL=$(op read "op://vault/missing/key" 2>/dev/null || echo "")
     )
 
 
-def test_session_shares_bounded_reads(op: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_session_shares_one_batch(op: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     op.write_text("".join(f"KEY{i}=op://vault/item/{i}\n" for i in range(10)))
-    active = peak = reads = 0
+    calls = 0
 
-    async def fake(address: str, account: str | None, optional: bool) -> str:
-        nonlocal active, peak, reads
-        active += 1
-        reads += 1
-        peak = max(active, peak)
+    async def fake(args: list[str], account: str | None, template: bytes) -> bytes:
+        nonlocal calls
+        assert args == ["inject"] and account is None
+        calls += 1
         await asyncio.sleep(0)
-        active -= 1
-        return address.rpartition("/")[2]
+        for i in range(10):
+            template = template.replace(f"{{{{ op://vault/item/{i} }}}}".encode(), str(i).encode())
+        return template + b"\n"
 
     async def run() -> None:
         await asyncio.gather(s.prepare_secrets(), s.prepare_secrets())
+        s.connected = True
+        s.version = "next"
         assert s.secret("KEY9") == "9"
+        await s.prepare_secrets()
 
-    monkeypatch.setattr(onepassword, "_read", fake)
+    monkeypatch.setattr(onepassword, "_run", fake)
     s = Session(load())
     asyncio.run(run())
-    assert reads == 10 and 1 < peak <= 4
+    assert calls == 1
+
+
+def test_cached_results_are_scoped_to_session_and_destination(op: Path) -> None:
+    op.write_text("PASSWORD=op://vault/item/password\n")
+    op.with_name("secrets.qa").write_text("PASSWORD=qa\n")
+    s = Session(load())
+    assert s.secret("PASSWORD") == "secret $VALUE = literal"
+    assert "literal" not in repr(s)
+    s.destination = "qa"
+    assert s.secret("PASSWORD") == "qa"
+    assert Session(load()).secret("PASSWORD") == "secret $VALUE = literal"
+    assert Path("calls").read_text().splitlines().count("read") == 2
+
+
+def test_concurrent_denial_is_not_retried(op: Path) -> None:
+    op.write_text("PASSWORD=op://vault/missing/password\n")
+    s = Session(load())
+
+    async def run() -> None:
+        results = await asyncio.gather(
+            s.prepare_secrets(), s.prepare_secrets(), return_exceptions=True
+        )
+        assert all(isinstance(result, ValueError) for result in results)
+
+    asyncio.run(run())
+    assert Path("calls").read_text().splitlines().count("read") == 1
+
+
+def test_batch_preserves_literal_values_and_account(op: Path) -> None:
+    Path("op").write_text("""#!/bin/sh
+echo "$@" >> calls
+sed -e 's|{{ op://vault/My Item/username }}||g' -e 's|{{ op://vault/My Item/password }}|hello $VALUE = "test"|g'
+""")
+    result = CliRunner().invoke(
+        cli,
+        [
+            "secrets",
+            "fetch",
+            "-a",
+            "1password",
+            "--account",
+            "work",
+            "vault/My Item/username",
+            "vault/My Item/password",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {
+        "vault/My Item/username": "",
+        "vault/My Item/password": 'hello $VALUE = "test"',
+    }
+    assert Path("calls").read_text().splitlines() == ["inject --account work"]
+
+
+@pytest.mark.parametrize("response", ["exit 1", "echo private-output", "cat"])
+def test_failed_batch_does_not_retry_or_leak(op: Path, response: str) -> None:
+    Path("op").write_text(
+        f"#!/bin/sh\necho call >> calls\necho private-diagnostic >&2\n{response}\n"
+    )
+    op.write_text("A=op://vault/item/a\nB=op://vault/item/b\n")
+    with pytest.raises(ValueError, match="1Password") as exc:
+        read_secrets(op, "")
+    assert "private" not in str(exc.value) and "op://" not in str(exc.value)
+    assert Path("calls").read_text().splitlines() == ["call"]
+
+
+def test_batch_rejects_template_syntax_before_read(op: Path) -> None:
+    op.write_text("A=op://vault/item/a\nB=op://vault/item/b }}{{ op://vault/item/c\n")
+    with pytest.raises(ValueError, match="Invalid 1Password reference"):
+        read_secrets(op, "")
+    assert not Path("calls").exists()
 
 
 def test_preview_never_fetches(op: Path) -> None:
