@@ -45,6 +45,27 @@ def _options(command: _click.Command) -> dict[str, TyperOption]:
 
 
 class KamalGroup(TyperGroup):
+    def parse_args(self, ctx: _click.Context, args: list[str]) -> list[str]:
+        """Expand aliases and lift global options, preserving local values and the -- boundary."""
+        if ctx.resilient_parsing:
+            return super().parse_args(ctx, args)
+        flags, command = self._split_options(ctx, args)
+        if command and command[0] not in self.commands and not command[0].startswith("-"):
+            # Resolve -c and -d before alias lookup, then validate the expanded command normally.
+            super().parse_args(ctx, flags + command)
+            path: Path = ctx.params["config_file"]
+            if path.is_file():
+                raw = load_raw(path, ctx.params["destination"])
+                aliases = TypeAdapter(dict[str, str]).validate_python(raw.get("aliases", {}))
+                alias = aliases.get(command[0])
+                if alias:
+                    defaults, expanded = self._split_options(ctx, shlex.split(alias))
+                    if not expanded:
+                        ctx.fail(f"Alias {command[0]} requires a command.")
+                    overrides, command = self._split_options(ctx, expanded + command[1:])
+                    flags = defaults + flags + overrides
+        return super().parse_args(ctx, flags + command)
+
     def _split_options(self, ctx: _click.Context, args: list[str]) -> tuple[list[str], list[str]]:
         """Move global flags to Typer's root without splitting local option values or --."""
         root = _options(self)
@@ -90,26 +111,6 @@ class KamalGroup(TyperGroup):
                     target.append(value)
                 break
         return flags, rest
-
-    def parse_args(self, ctx: _click.Context, args: list[str]) -> list[str]:
-        if ctx.resilient_parsing:
-            return super().parse_args(ctx, args)
-        flags, command = self._split_options(ctx, args)
-        if command and command[0] not in self.commands and not command[0].startswith("-"):
-            # Resolve -c and -d before alias lookup, then validate the expanded command normally.
-            super().parse_args(ctx, flags + command)
-            path: Path = ctx.params["config_file"]
-            if path.is_file():
-                raw = load_raw(path, ctx.params["destination"])
-                aliases = TypeAdapter(dict[str, str]).validate_python(raw.get("aliases", {}))
-                alias = aliases.get(command[0])
-                if alias:
-                    defaults, expanded = self._split_options(ctx, shlex.split(alias))
-                    if not expanded:
-                        ctx.fail(f"Alias {command[0]} requires a command.")
-                    overrides, command = self._split_options(ctx, expanded + command[1:])
-                    flags = defaults + flags + overrides
-        return super().parse_args(ctx, flags + command)
 
 
 cli = typer.Typer(
