@@ -1,14 +1,23 @@
 # kamal-py
 
-Deploy Docker containers from the command line or a typed Python API. `kamal-py` uses the system OpenSSH client, so it can connect directly to servers that require hybrid post-quantum key exchange when your local OpenSSH supports it.
+`kamal-py` is an independent Python port of [Kamal](https://github.com/basecamp/kamal). Build, deploy and roll back production apps from the CLI or a typed Python API. Like the original, it works with any stack you can package as a Docker image, including Rust, JavaScript, Ruby and Python.
 
-This independent Python 3.14+ port covers the Docker workflows in [Ruby Kamal 2.12.0](https://github.com/basecamp/kamal/tree/e3ec7b625399c1262865d5c63fd0be671eb6904e). It runs without Ruby.
+## Why this port?
+
+When we configured our production server to require hybrid post-quantum key exchange, `ssh` still worked but `kamal deploy` failed. [Ruby Kamal 2.12.0 uses Net::SSH 7.x](https://github.com/basecamp/kamal/blob/e3ec7b625399c1262865d5c63fd0be671eb6904e/kamal.gemspec#L16), which couldn’t negotiate `mlkem768x25519-sha256`. [Net::SSH 8.3](https://github.com/net-ssh/net-ssh/blob/v8.3.0/CHANGES.txt#L1-L5) later added support.
+
+The [NSA’s December 2026 guidance](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/) urges operators of national security systems to accelerate the transition to post-quantum cryptography. We want to protect deployments now because they can carry long-lived credentials. An attacker could record encrypted traffic today and decrypt it later with a sufficiently powerful quantum computer.
+
+We kept Kamal’s deployment workflow and made two opinionated choices.
+
+* **Use system OpenSSH.** Deployments inherit your SSH configuration and can negotiate [hybrid post-quantum key exchange](https://www.openssh.org/pq.html) when both ends support it. Upgrading OpenSSH gives deployments the same new algorithms as your terminal.
+* **Resolve secrets locally.** Put [1Password references](#1password) directly in `.kamal/secrets`. At deploy time, `kamal-py` calls `op read` without running the file as a shell script.
 
 Already using Kamal? Start with [Migrating from Ruby](#migrating-from-ruby).
 
 ## Install
 
-Install the CLI from PyPI with [uv](https://docs.astral.sh/uv/). For a single invocation, use `uvx kamal-py --help`.
+The deployment CLI requires Python 3.14+ and runs without Ruby. Install it from PyPI with [uv](https://docs.astral.sh/uv/). For a single invocation, use `uvx kamal-py --help`.
 
 ```sh
 uv tool install kamal-py
