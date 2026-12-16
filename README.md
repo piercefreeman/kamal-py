@@ -35,7 +35,7 @@ uv run kamal-py --dry-run -c src/kamal_py/starter.yml --version demo setup
 uv run kamal-py docs proxy
 ```
 
-Put global flags before the command. The preview prints local and remote commands to stderr, omits stdin and masks registry credentials, environment values and build arguments. It assumes missing builders and proxies will be created. Runtime lookups use placeholders. Commands depending on actual server output, such as deleting individual expired images, appear only during a live run.
+Global flags work before or after the command. The preview prints local and remote commands to stderr, omits stdin and masks registry credentials, environment values and build arguments. It assumes missing builders and proxies will be created. Runtime lookups use placeholders. Commands depending on actual server output, such as deleting individual expired images, appear only during a live run.
 
 ## Use in an application
 
@@ -154,17 +154,19 @@ Keep your existing `config/deploy.yml`, including the service name, image, roles
 
 The Python port adds a [typed API](#python-api), a command preview with `--dry-run`, and access to the key exchanges supported by your system OpenSSH client.
 
-### Update scripts and aliases
+### Keep your scripts and aliases
 
-Move global flags such as `-d`, `-r`, `-c` and `--version` before the command. Use `--` to separate a program's flags from Kamal's. For shell expansion, use `-- sh -c '...'`.
+Replace `bundle exec kamal` or `bin/kamal` with `kamal-py`. You can keep global options such as `-d`, `-r`, `-c` and `--version` in place or put them first.
 
-| Ruby Kamal | kamal-py |
+| Ruby-style arguments | Equivalent kamal-py command |
 | --- | --- |
-| `bundle exec kamal deploy -d staging` | `kamal-py -d staging deploy` |
-| `bin/kamal app logs -r workers -f` | `kamal-py -r workers app logs -f` |
-| `kamal app exec -i --reuse "bin/rails console"` | `kamal-py app exec -i --reuse -- bin/rails console` |
+| `kamal-py deploy -d staging` | `kamal-py -d staging deploy` |
+| `kamal-py app logs -r workers -f` | `kamal-py -r workers app logs -f` |
+| `kamal-py app exec -i --reuse "bin/rails console"` | `kamal-py app exec -i --reuse -- bin/rails console` |
 
-Check `aliases` too. If an alias contains `deploy -d staging`, move the destination to the invocation. For example, define `ship: deploy` under `aliases` and run `kamal-py -d staging ship`.
+Keep `ship: deploy -d staging` under `aliases` and run `kamal-py ship`. Explicit command-line options override alias defaults.
+
+For `exec`, quote the whole program and its arguments or use `--` to pass flags through. For example, `kamal-py app exec --reuse -- python --version` asks Python for its version. For shell expansion, use `-- sh -c '...'`.
 
 ### Replace Ruby expressions
 
@@ -221,7 +223,7 @@ The Python CLI invokes your local `ssh`. If `ssh.proxy_command` tunnels to a sec
 
 ### Preview the switch
 
-Run these from your app directory. Add `-d staging` before each command if you have a staging override.
+Run these from your app directory. Add `-d staging` if you have a staging override.
 
 ```sh
 kamal-py config

@@ -18,10 +18,10 @@ from pydantic import TypeAdapter, ValidationError
 from pydantic.dataclasses import dataclass
 from python_on_whales import ClientNotFoundError
 from typer import _click
-from typer.core import TyperGroup
+from typer.core import TyperGroup, TyperOption
 
 from kamal_py import build, deploy, proxy
-from kamal_py.config import Config, ProxyRun, load, read_secrets
+from kamal_py.config import Config, ProxyRun, load, load_raw, read_secrets
 from kamal_py.containers import AccessoryAction, accessory_action, apps, execute, logs
 from kamal_py.runtime import Failure, Session
 from kamal_py.vault import VaultAdapter, fetch_values
@@ -35,27 +35,88 @@ def _async_cli[**P](func: Callable[P, Coroutine[Any, Any, None]]) -> Callable[P,
     return invoke
 
 
+def _options(command: _click.Command) -> dict[str, TyperOption]:
+    return {
+        name: param
+        for param in command.params
+        if isinstance(param, TyperOption) and param.expose_value
+        for name in (*param.opts, *param.secondary_opts)
+    }
+
+
 class KamalGroup(TyperGroup):
-    def resolve_command(
-        self, ctx: _click.Context, args: list[str]
-    ) -> tuple[str | None, _click.Command | None, list[str]]:
-        """Expand a configured alias and accept upstream underscore spellings."""
-        if args[0] not in self.commands and not ctx.resilient_parsing:
+    def _split_options(self, ctx: _click.Context, args: list[str]) -> tuple[list[str], list[str]]:
+        """Move global flags to Typer's root without splitting local option values or --."""
+        root = _options(self)
+        local: dict[str, TyperOption] = {}
+        command: _click.Command | None = self
+        flags: list[str] = []
+        rest: list[str] = []
+        tokens = iter(args)
+        for token in tokens:
+            if token == "--":
+                rest.extend([token, *tokens])
+                break
+            if not token.startswith("-"):
+                if isinstance(command, TyperGroup):
+                    if command is not self:
+                        token = token.replace("_", "-")
+                    command = command.commands.get(token)
+                    if command:
+                        local = _options(command)
+                    else:
+                        # Only select the alias's config here. Its command owns the remaining args.
+                        root = {
+                            name: param
+                            for name, param in root.items()
+                            if param.name in {"config_file", "destination", "dry_run"}
+                        }
+                rest.append(token)
+                continue
+            # A short cluster can mix local and global flags, e.g. app logs -fr web.
+            while True:
+                name = token.partition("=")[0] if token.startswith("--") else token[:2]
+                option = local.get(name) or root.get(name)
+                target = flags if name in root and name not in local else rest
+                if option and option.is_flag and len(name) == 2 and len(token) > 2:
+                    target.append(name)
+                    token = "-" + token[2:]
+                    continue
+                target.append(token)
+                if option and not option.is_flag and token == name:
+                    value = next(tokens, None)
+                    if value in (None, "--", "--dry-run"):
+                        ctx.fail(f"Option {name} requires an argument.")
+                    target.append(value)
+                break
+        return flags, rest
+
+    def parse_args(self, ctx: _click.Context, args: list[str]) -> list[str]:
+        if ctx.resilient_parsing:
+            return super().parse_args(ctx, args)
+        flags, command = self._split_options(ctx, args)
+        if command and command[0] not in self.commands and not command[0].startswith("-"):
+            # Resolve -c and -d before alias lookup, then validate the expanded command normally.
+            super().parse_args(ctx, flags + command)
             path: Path = ctx.params["config_file"]
             if path.is_file():
-                alias = load(path, ctx.params["destination"]).aliases.get(args[0])
+                raw = load_raw(path, ctx.params["destination"])
+                aliases = TypeAdapter(dict[str, str]).validate_python(raw.get("aliases", {}))
+                alias = aliases.get(command[0])
                 if alias:
-                    args = [*shlex.split(alias), *args[1:]]
-        if len(args) > 1 and args[0] in {"app", "proxy", "accessory"}:
-            args[1] = args[1].replace("_", "-")
-        return super().resolve_command(ctx, args)
+                    defaults, expanded = self._split_options(ctx, shlex.split(alias))
+                    if not expanded:
+                        ctx.fail(f"Alias {command[0]} requires a command.")
+                    overrides, command = self._split_options(ctx, expanded + command[1:])
+                    flags = defaults + flags + overrides
+        return super().parse_args(ctx, flags + command)
 
 
 cli = typer.Typer(
     cls=KamalGroup,
     no_args_is_help=True,
     pretty_exceptions_enable=False,
-    help="Deploy Docker applications over SSH.",
+    help="Deploy Docker applications over SSH. Global options work before or after commands.",
 )
 app = typer.Typer(no_args_is_help=True)
 accessory = typer.Typer(no_args_is_help=True)
@@ -135,7 +196,7 @@ def root(
         typer.Option("--dry-run", help="Preview commands without invoking Docker, SSH or hooks."),
     ] = False,
     verbose: Annotated[
-        bool, typer.Option("--verbose", "-v", help="Print commands as they run.")
+        bool, typer.Option("--verbose/--quiet", "-v/-q", help="Print commands as they run.")
     ] = False,
     skip_hooks: Annotated[bool, typer.Option("--skip-hooks", "-H")] = False,
     lock_wait: bool = False,

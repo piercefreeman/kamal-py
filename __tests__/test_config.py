@@ -190,6 +190,93 @@ def test_cli_preview(project: Path, args: list[str], expected: str) -> None:
     assert expected in run(project, "--dry-run", *args)
 
 
+def test_ruby_option_positions(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("secrets.token_hex", lambda n: "ab" * n)
+    project.with_suffix(".staging.yml").write_text("{}")
+    expected = run(project, "--dry-run", "-d", "staging", "--version", "abc", "deploy", "-P")
+    result = CliRunner().invoke(
+        cli,
+        ["deploy", "-P", "-d", "staging", "--version=abc", "-c", str(project), "--dry-run"],
+        catch_exceptions=False,
+    )
+    assert result.exit_code == 0, result.output
+    assert result.output == expected
+    assert "shop-web-staging-abc" in result.output
+
+
+def test_global_flags_and_aliases(project: Path) -> None:
+    project.write_text(SAMPLE + "  ship: deploy -d staging\nrequire_destination: true\n")
+    project.with_suffix(".staging.yml").write_text("{}")
+    project.with_suffix(".qa.yml").write_text("aliases:\n  tail: app logs -q -r web -f\n")
+    assert "shop-web-staging-abc" in run(project, "--dry-run", "ship", "-P", "--version", "abc")
+    assert "shop-web-qa-abc" in run(
+        project, "--dry-run", "ship", "-d", "qa", "--version", "abc", "-P"
+    )
+    assert run(project, "--dry-run", "tail", "-d", "qa", "-r", "worker") == run(
+        project, "--dry-run", "-d", "qa", "-r", "worker", "app", "logs", "-f"
+    )
+    with pytest.raises(ValueError, match="requires --destination"):
+        run(project, "--dry-run", "deploy")
+
+
+@pytest.mark.parametrize(
+    ("ruby", "prefix"),
+    [
+        (["app", "logs", "-r", "worker", "-f"], ["-r", "worker", "app", "logs", "-f"]),
+        (["app", "-rworker", "logs", "-f"], ["--roles=worker", "app", "logs", "-f"]),
+        (["app", "logs", "-fr", "worker"], ["-r", "worker", "app", "logs", "-f"]),
+        (
+            ["app", "exec", "-i", "--reuse", "bin/rails console"],
+            ["app", "exec", "-i", "--reuse", "--", "bin/rails", "console"],
+        ),
+        (
+            ["app", "exec", "--reuse", "ruby -v", "-p"],
+            ["-p", "app", "exec", "--reuse", "--", "ruby", "-v"],
+        ),
+        (
+            ["app", "maintenance", "--message", "--version", "-p"],
+            ["-p", "app", "maintenance", "--message=--version"],
+        ),
+    ],
+)
+def test_cli_spellings(project: Path, ruby: list[str], prefix: list[str]) -> None:
+    assert run(project, "--dry-run", *ruby) == run(project, "--dry-run", *prefix)
+
+
+def test_exec_forwards_options(project: Path) -> None:
+    for args in (
+        ["app", "exec", "--reuse"],
+        ["accessory", "exec", "db", "--reuse"],
+        ["server", "exec"],
+        ["console"],
+    ):
+        output = run(project, "--dry-run", *args, "--", "tool", "-d", "db", "-c", "x", "--version")
+        assert "tool -d db -c x --version" in output
+
+
+def test_alias_preserves_argument_boundaries(project: Path) -> None:
+    project.write_text(SAMPLE + "  python: app exec --reuse -- python\n  banner: app maintenance\n")
+    assert "python --version" in run(project, "--dry-run", "python", "--version")
+    assert "--message=--version" in run(project, "--dry-run", "banner", "--message", "--version")
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["deploy", "-d"],
+        ["app", "logs", "--bad"],
+        ["app", "logs", "-r", "--", "worker"],
+        ["deploy", "--version", "--dry-run"],
+    ],
+)
+def test_invalid_options_fail_before_execution(project: Path, args: list[str]) -> None:
+    result = CliRunner().invoke(
+        cli, ["--dry-run", "-c", str(project), *args], catch_exceptions=False
+    )
+    assert result.exit_code == 2
+    assert "docker " not in result.output
+
+
 def test_init_and_docs(project: Path) -> None:
     before = project.read_text()
     run(project, "init")
