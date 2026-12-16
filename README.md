@@ -8,7 +8,7 @@ When we configured our production server to require hybrid post-quantum key exch
 
 The [NSA’s December 2026 guidance](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/) urges operators of national security systems to accelerate the transition to post-quantum cryptography. We want to protect deployments now because they can carry long-lived credentials. An attacker could record encrypted traffic today and decrypt it later with a sufficiently powerful quantum computer.
 
-We kept Kamal’s deployment workflow and made two opinionated choices.
+We kept Kamal’s deployment workflow and made some additional opinionated choices that make it easier to deploy software at scale.
 
 * **Use system OpenSSH.** Deployments inherit your SSH configuration and can negotiate [hybrid post-quantum key exchange](https://www.openssh.org/pq.html) when both ends support it. Upgrading OpenSSH gives deployments the same new algorithms as your terminal.
 * **Resolve secrets locally.** Put [1Password references](#1password) directly in `.kamal/secrets`. At deploy time, `kamal-py` calls `op read` without running the file as a shell script.
